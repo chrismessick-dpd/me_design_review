@@ -1304,7 +1304,6 @@ svg.spec-flow .spec-edge-hit { cursor: move; touch-action: none; }
 .spec-port { cursor: grab; touch-action: none; }
 .spec-port-hit { fill: transparent; }
 .spec-port-dot { fill: var(--bg-elev); stroke: var(--text-3); stroke-width: 1.2; opacity: 0; transition: opacity 0.12s; }
-.spec-port.pinned .spec-port-dot { stroke: var(--accent); fill: var(--accent); } /* filled, not hue alone */
 svg.spec-flow:hover .spec-port-dot, svg.spec-flow.moving .spec-port-dot { opacity: 0.9; }
 .spec-port:hover .spec-port-dot { opacity: 1; stroke: var(--accent); stroke-width: 1.8; }
 svg.spec-flow.moving .spec-port, svg.spec-flow.moving .spec-edge-hit { pointer-events: none; }
