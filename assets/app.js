@@ -5257,6 +5257,12 @@
       toast('Made the section ' + title);
     });
   }
+  // A diagram never starts the browser's own drag (Chris, 2026-12-01: with text selected on the page, pressing on a
+  // section dragged a ghost picture of the selection; the browser then cancels the pointer, so the section drag
+  // never ended and the next click dropped it where it began).
+  document.addEventListener('dragstart', function (e) {
+    if (e.target.closest && e.target.closest('svg.spec-map') && !e.target.closest('[data-sdrag]')) e.preventDefault();
+  });
   // Dragging in the hierarchy (HTML drag and drop, as Signoff PL's Map).
   var stDrag = '';
   document.addEventListener('dragstart', function (e) {
@@ -5587,6 +5593,14 @@
       });
     });
     return { res: res, lines: lines };
+  }
+  // A drag the browser took away (pointercancel): nothing is kept, and the diagram is drawn as it was.
+  function flowCancel() {
+    var d = flowDrag; flowDrag = null;
+    if (!d) return;
+    if (d.raf) cancelAnimationFrame(d.raf);
+    d.svg.classList.remove('moving', 'moving-label');
+    if (d.on) renderPage();
   }
   function flowUp(e) {
     var d = flowDrag; flowDrag = null;
@@ -8978,6 +8992,7 @@
     specHoverMap(n && n.dataset.id ? n : null);
   });
   document.addEventListener('pointerup', function (e) { if (specZp && specZp.pts[e.pointerId]) { specZpUp(e); return; } if (specDrag) specDragEnd(); else if (specMove) specMoveUp(); else if (flowDrag) flowUp(e); });
+  document.addEventListener('pointercancel', function () { if (flowDrag) flowCancel(); });
   // A double-click on a diagram line adds a bend where it was clicked (Loom's bend), kept as its shape.
   document.addEventListener('dblclick', function (e) {
     var hitEl = e.target.closest && e.target.closest('svg.spec-flow .spec-edge-hit'), C = specRouter();
