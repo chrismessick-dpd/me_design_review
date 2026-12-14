@@ -661,6 +661,9 @@ html.embed #page > .page { padding-top: 22px; }
 
 @media print {
   body * { visibility: hidden; }
+  /* Hidden still takes up room: a page longer than the report printed blank pages after it. Kept in
+     the render tree (not display: none) so SVG defs and markers under it still resolve. */
+  .app { height: 0; overflow: hidden; }
   .report, .report * { visibility: visible; }
   .report { position: absolute; inset: 0; background: #fff; overflow: visible; }
   .report-bar { display: none; }
