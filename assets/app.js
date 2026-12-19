@@ -1397,8 +1397,9 @@
         var k = svg ? NOTIONAL_SIDE / Math.max(nw, nh) : Math.min(1, NOTIONAL_SIDE / Math.max(nw, nh));
         var w = Math.max(1, Math.round(nw * k)), h = Math.max(1, Math.round(nh * k));
         var c = document.createElement('canvas'); c.width = w; c.height = h;
-        c.getContext('2d').drawImage(img, 0, 0, w, h);
         URL.revokeObjectURL(url);
+        // A picture the browser won't let a page read back (an SVG with foreign content) throws here.
+        try { c.getContext('2d').drawImage(img, 0, 0, w, h); c.toDataURL('image/png').length; } catch (e) { reject(new Error('That picture can\u2019t be stored: export it as PNG and try again.')); return; }
         var done = function (blob) {
           if (!blob) { reject(new Error('That picture couldn\u2019t be read.')); return; }
           if (blob.size > NOTIONAL_BYTES) { reject(new Error('That picture is too large, even made smaller.')); return; }
