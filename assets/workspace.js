@@ -436,4 +436,50 @@
   };
 
   S.Workspace = Workspace;
+
+  /* A notional board picture (docs/fabcheck-link.md, "Notional pictures"; config.previews.notional): before any
+     Fabcheck run, a sketch of the board kept in the review's preview folder (<previews.dir><id>/preview/), written
+     the way Fabcheck writes a run's pictures but with tool "signoff", notional: true, and no runId, so Signoff EE's
+     overview and Signoff PL's tiles show it as they show a render. Fabcheck's next stored run replaces the index.
+     It's never written over a run's pictures. img: { bytes, type ('image/webp' | 'image/png'), w, h }. */
+  var FILES = ['board.webp', 'board.png'];
+  S.notional = {
+    is: function (doc) { return !!doc && doc.tool === 'signoff' && doc.notional === true; },
+    index: function (img, at, by) {
+      return { v: 1, tool: 'signoff', notional: true, at: at, by: by, hero: 'board',
+        images: [{ key: 'board', file: img.type === 'image/webp' ? 'board.webp' : 'board.png', type: img.type, w: img.w, h: img.h }] };
+    },
+    // Reads the folder's index and refuses (err.code 'run') when it isn't a notional one, then commits on the head
+    // it read, and reads again when someone pushed in between. make(sha) gives the files to write; sha maps paths.
+    change: function (store, dir, make, message) {
+      var tries = 0;
+      function once() {
+        tries++;
+        return store.snapshot().then(function (snap) {
+          var sha = {};
+          snap.entries.forEach(function (e) { if (e.type === 'blob') sha[e.path] = e.sha; });
+          var idx = sha[dir + 'index.json'];
+          return (idx ? store.blobBytes(idx).then(function (b) { try { return JSON.parse(new TextDecoder().decode(b)) || {}; } catch (e) { return {}; } }) : Promise.resolve(null)).then(function (doc) {
+            if (doc && !S.notional.is(doc)) { var e = new Error('A Fabcheck run\u2019s pictures are stored there now'); e.code = 'run'; throw e; }
+            return store.putFiles(make(sha), { message: message, head: snap.head });
+          });
+        }).catch(function (err) { if (err && err.code === 'moved' && tries < 4) return once(); throw err; });
+      }
+      return once();
+    },
+    set: function (store, dir, img, at, by, message) {
+      if (img.type !== 'image/webp' && img.type !== 'image/png') return Promise.reject(new Error('Only WebP or PNG is stored'));
+      var index = S.notional.index(img, at, by), file = index.images[0].file;
+      return S.notional.change(store, dir, function (sha) {
+        var files = [{ path: dir + file, bytes: img.bytes }, { path: dir + 'index.json', text: JSON.stringify(index, null, 2) + '\n' }];
+        FILES.forEach(function (n) { if (n !== file && sha[dir + n]) files.push({ path: dir + n, remove: true }); });
+        return files;
+      }, message);
+    },
+    remove: function (store, dir, message) {
+      return S.notional.change(store, dir, function (sha) {
+        return ['index.json'].concat(FILES).filter(function (n) { return sha[dir + n]; }).map(function (n) { return { path: dir + n, remove: true }; });
+      }, message);
+    }
+  };
 })(window.Signoff = window.Signoff || {});

@@ -1186,7 +1186,8 @@
   function loadPicture(p) {
     if (!C.previews || pics[p.id]) return;
     var dp = DEMO && ((C.demo || {}).pictures || {})[p.id];
-    if (DEMO && !(dp && dp.folder)) {
+    // A demo review given a notional picture in this page (setNotional) reads its folder like a repo's.
+    if (DEMO && !(dp && dp.folder) && !(demoFolders[p.id] && demoFolders[p.id].index)) {
       // ["top", ...] (SVGs), or { run, keys, ext }: the board's Fabcheck pictures and its demo run.
       var keys = dp && (Array.isArray(dp) ? dp : dp.keys), ext = (dp && dp.ext) || 'svg';
       pics[p.id] = keys ? { state: 'ok', hero: keys[0], runId: (dp && dp.run) || '', images: keys.map(function (k) { return { key: k, url: 'assets/demo-previews/' + p.id + '-' + k + '.' + ext }; }) } : { state: 'none' };
@@ -1219,13 +1220,16 @@
         }).filter(function (x) { return Object.keys(x.views).length || x.mesh; });
         var hp = parts.filter(function (x) { return Object.keys(x.views).some(function (v) { return x.views[v] === doc.hero; }); })[0];
         return Promise.all(want.map(function (i) {
-          return store.blobBytes(sha[dir + i.file]).then(function (b) { return { key: i.key, url: URL.createObjectURL(new Blob([b], { type: i.type })) }; });
+          return store.blobBytes(sha[dir + i.file]).then(function (b) {
+            return { key: i.key, url: URL.createObjectURL(new Blob([b], { type: i.type })), w: Math.max(0, Math.min(16384, Number(i.w) || 0)), h: Math.max(0, Math.min(16384, Number(i.h) || 0)) };
+          });
         })).then(function (images) {
           if (!images.length && !parts.length) return null;
-          // Only Fabcheck's runs (config.runs) open from the picture.
+          // Only Fabcheck's runs (config.runs) open from the picture. A notional picture (isNotional) has none.
           return { state: 'ok', images: images, parts: parts, heroPart: hp ? hp.key : '', store: store,
+            notional: isNotional(doc), at: String(doc.at || '').slice(0, 40), by: String(doc.by || '').slice(0, 80),
             hero: images.some(function (x) { return x.key === doc.hero; }) ? doc.hero : (images[0] ? images[0].key : ''),
-            runId: C.runs && C.runs.tool === 'fabcheck' && /^[A-Za-z0-9_-]{1,64}$/.test(doc.runId || '') ? doc.runId : '' };
+            runId: !isNotional(doc) && C.runs && C.runs.tool === 'fabcheck' && /^[A-Za-z0-9_-]{1,64}$/.test(doc.runId || '') ? doc.runId : '' };
         });
       });
     }).then(function (got) { pics[p.id] = got || { state: 'none' }; showPicture(p); }, function () { pics[p.id] = { state: 'none' }; showPicture(p); });
@@ -1273,6 +1277,8 @@
     var pc = pics[p.id];
     // With models, a review with nothing stored yet still offers to attach one (once signed in, or in the demo).
     if (MODELS && pc && pc.state === 'none' && S.model3d && (DEMO || getToken())) return '<div class="head-pic-acts"><button class="btn btn-sm" data-act="model-attach">Attach a model…</button></div>';
+    // Without a run's pictures, a board can have a notional one (setNotional).
+    if (NOTIONAL && pc && pc.state === 'none' && (DEMO || getToken())) return '<div class="head-pic-acts"><button class="btn btn-sm" data-act="notional-set" title="A sketch of the board, such as a layout drawing, until a Fabcheck run is stored">Set a board picture…</button></div>';
     if (!pc || pc.state !== 'ok') return '';
     var part = picPart(p, pc), images = picSides(pc, part), three = MODELS && part && part.mesh && S.model3d;
     var sides = images.map(function (i) { return i.key; }).concat(three ? ['3d'] : []);
@@ -1284,7 +1290,7 @@
       if (!img) return '';
       var pic = '<img alt="' + esc(p.meta.name + ', ' + img.key) + '" src="' + esc(img.url) + '">';
       html = pc.runId ? '<button class="head-pic-img" data-act="open-fabcheck" data-run="' + esc(pc.runId) + '" data-href="' + esc(fabcheckUrl(p, { run: { id: pc.runId } })) + '" title="Open the latest stored run in Fabcheck">' + pic + '</button>'
-        : '<span class="head-pic-img">' + pic + '</span>';
+        : '<button class="head-pic-img" data-act="pic-open" data-key="' + esc(img.key) + '" title="' + (pc.notional ? 'Notional picture: open it full size' : 'Open it full size') + '">' + pic + '</button>';
     }
     html += sides.length > 1 ? '<div class="seg">' + sides.map(function (k) {
       return '<button class="' + (k === key ? 'on' : '') + '" data-act="pic-side" data-key="' + esc(k) + '">' + (k === '3d' ? '3D' : esc(k.charAt(0).toUpperCase() + k.slice(1))) + '</button>';
@@ -1373,6 +1379,99 @@
     var h = picHome(p);
     S.model3d.parts.remove(h.store, h.dir, part.partNumber, C.product + ': model for ' + (part.partNumber || 'a part') + ' removed (' + me() + ')')
       .then(function () { reloadPicture(p); toast('Model removed'); }, function (err) { toast('Couldn’t remove it: ' + err.message); });
+  }
+  // ── Notional board picture (config.previews.notional; docs/fabcheck-link.md, "Notional pictures") ──
+  // Before any Fabcheck run, a board can show a sketch (a layout-lab drawing, say) in the run's place. It's
+  // written into the same preview folder the way Fabcheck writes its pictures, but with tool "signoff",
+  // notional: true, and no runId, so this overview and Signoff PL's tiles show it just as they show a
+  // render, and the first run Fabcheck stores replaces it. It's never written over a run's pictures.
+  var NOTIONAL = !!(C.previews && C.previews.notional) && !MODELS;
+  var NOTIONAL_SIDE = 2048, NOTIONAL_BYTES = 4 * 1048576;
+  function isNotional(doc) { return S.notional.is(doc); }
+  function notionalImage(file) {
+    return new Promise(function (resolve, reject) {
+      if (!file || !/^image\//.test(file.type)) { reject(new Error('Pick a picture (PNG, JPEG, WebP, or SVG).')); return; }
+      var url = URL.createObjectURL(file), img = new Image(), svg = file.type === 'image/svg+xml';
+      img.onload = function () {
+        var nw = img.naturalWidth || 1600, nh = img.naturalHeight || 1200;
+        var k = svg ? NOTIONAL_SIDE / Math.max(nw, nh) : Math.min(1, NOTIONAL_SIDE / Math.max(nw, nh));
+        var w = Math.max(1, Math.round(nw * k)), h = Math.max(1, Math.round(nh * k));
+        var c = document.createElement('canvas'); c.width = w; c.height = h;
+        c.getContext('2d').drawImage(img, 0, 0, w, h);
+        URL.revokeObjectURL(url);
+        var done = function (blob) {
+          if (!blob) { reject(new Error('That picture couldn\u2019t be read.')); return; }
+          if (blob.size > NOTIONAL_BYTES) { reject(new Error('That picture is too large, even made smaller.')); return; }
+          blob.arrayBuffer().then(function (buf) { resolve({ bytes: new Uint8Array(buf), type: blob.type, w: w, h: h, url: URL.createObjectURL(blob) }); }, reject);
+        };
+        c.toBlob(function (b) { if (b && b.type === 'image/webp') done(b); else c.toBlob(done, 'image/png'); }, 'image/webp', 0.92);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('That picture couldn\u2019t be read.')); };
+      img.src = url;
+    });
+  }
+  function setNotional(p, prep) {
+    var h = picHome(p);
+    return S.notional.set(h.store, h.dir, prep, M.now(), me(), C.product + ': notional board picture for ' + p.id + ' (' + me() + ')');
+  }
+  function removeNotional(p) {
+    if (!confirm('Remove the notional picture of ' + p.meta.name + '? Signoff PL stops showing it too. Git keeps the old files.')) return;
+    var h = picHome(p);
+    S.notional.remove(h.store, h.dir, C.product + ': notional board picture for ' + p.id + ' removed (' + me() + ')').then(function () {
+      closeSheet(); reloadPicture(p); toast('Picture removed');
+    }, function (err) { toast('Couldn\u2019t remove it: ' + (err && err.message || err), null, 6000); });
+  }
+  function notionalSheet(p) {
+    var prep = null, busy = false, had = pics[p.id] && pics[p.id].notional;
+    var w = sheet('<div class="sheet-head"><h2>' + (had ? 'Replace the board picture' : 'Set a board picture') + '</h2><p>A notional picture of the board, such as a layout sketch, until a ' +
+      'Fabcheck run is stored. It shows beside the progress ring and on Signoff PL\u2019s tiles, and a click opens it full size. The first Fabcheck run stored with this ' +
+      esc(UNIT) + ' replaces it.</p></div><div class="sheet-body">' +
+      '<div class="field"><label for="nb-file">Picture</label><input class="input" id="nb-file" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml"></div>' +
+      '<div class="rw-big" id="nb-preview" hidden></div><p class="note" id="nb-status">PNG, JPEG, WebP, or SVG. It\u2019s kept as WebP or PNG, at most ' + NOTIONAL_SIDE + ' px a side.</p></div>' +
+      '<div class="sheet-foot"><button class="btn" data-nb="cancel">Cancel</button><button class="btn btn-primary" data-nb="save" disabled>' + (had ? 'Replace' : 'Set picture') + '</button></div>', { sticky: true });
+    var status = w.querySelector('#nb-status'), save = w.querySelector('[data-nb="save"]'), view = w.querySelector('#nb-preview');
+    w.querySelector('#nb-file').addEventListener('change', function (e) {
+      var f = e.target.files[0];
+      if (prep) URL.revokeObjectURL(prep.url);
+      prep = null; save.disabled = true; view.hidden = true; view.innerHTML = '';
+      if (!f) return;
+      status.textContent = 'Reading ' + f.name + '\u2026';
+      notionalImage(f).then(function (got) {
+        prep = got; save.disabled = false;
+        view.innerHTML = '<img alt="" style="max-height:40vh" src="' + esc(got.url) + '">'; view.hidden = false;
+        status.textContent = got.w + ' \u00d7 ' + got.h + ' px, ' + Math.max(1, Math.round(got.bytes.length / 1024)) + ' kB as ' + (got.type === 'image/webp' ? 'WebP' : 'PNG') + '.';
+      }, function (err) { status.textContent = err.message; });
+    });
+    w.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-nb]'); if (!b) return;
+      if (b.dataset.nb === 'cancel') { if (prep) URL.revokeObjectURL(prep.url); closeSheet(); return; }
+      if (!prep || busy) return;
+      busy = true; save.disabled = true; status.textContent = DEMO ? 'Setting it\u2026' : 'Storing it with the ' + UNIT + '\u2026';
+      setNotional(p, prep).then(function () {
+        closeSheet(); reloadPicture(p);
+        toast(DEMO ? 'In the demo, the picture lasts until the page reloads' : 'Board picture set');
+      }, function (err) { busy = false; save.disabled = false; status.textContent = 'Couldn\u2019t store it: ' + (err && err.message || err); if (err && err.code === 'run') reloadPicture(p); });
+    });
+  }
+  // A picture without a run, full size: the image as stored, who set it if it's notional, and Replace and Remove.
+  function picSheet(p, key) {
+    var pc = pics[p.id];
+    if (!pc || pc.state !== 'ok') return;
+    var img = picSides(pc, picPart(p, pc)).filter(function (i) { return i.key === key; })[0];
+    if (!img) return;
+    var stored = pc.images.filter(function (i) { return i.url === img.url; })[0] || img;
+    var note = [pc.notional ? 'Notional picture' : '', pc.notional && pc.by ? 'set by ' + pc.by : '', pc.notional && pc.at ? fmtDate(pc.at) : '',
+      stored.w && stored.h ? stored.w + ' \u00d7 ' + stored.h + ' px' : ''].filter(Boolean).join(' \u00b7 ');
+    var edit = pc.notional && NOTIONAL && (DEMO || getToken());
+    var w = sheet('<div class="sheet-head"><h2>' + esc(p.meta.name) + '</h2><button class="icon-btn" data-act="close-sheet" aria-label="Close">' + ICON.close + '</button></div>' +
+      '<div class="rw-big"><img src="' + esc(img.url) + '" alt="' + esc(p.meta.name + ', ' + img.key) + '"></div>' +
+      (note ? '<p class="note">' + esc(note) + (pc.notional ? '. The first Fabcheck run stored with this ' + esc(UNIT) + ' replaces it.' : '') + '</p>' : '') +
+      (edit ? '<div class="sheet-foot"><button class="btn" data-nb="remove">Remove</button><button class="btn" data-nb="replace">Replace\u2026</button></div>' : ''), { wide: true });
+    w.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-nb]'); if (!b) return;
+      if (b.dataset.nb === 'replace') notionalSheet(p);
+      else if (b.dataset.nb === 'remove') removeNotional(p);
+    });
   }
   function downloadModelStep(p) {
     var pc = pics[p.id], part = pc && pc.state === 'ok' && picPart(p, pc);
@@ -8713,6 +8812,8 @@
       case 'pic-side': { ui.picSide = el.dataset.key; var pp = current(); if (pp) showPicture(pp); break; }
       case 'model-attach': { var mp = current(); if (mp && MODELS && S.model3d) modelSheet(mp); break; }
       case 'model-remove': { var mr = current(); if (mr && MODELS) removeModel(mr); break; }
+      case 'notional-set': { var np = current(); if (np && NOTIONAL) notionalSheet(np); break; }
+      case 'pic-open': { var op = current(); if (op) picSheet(op, el.dataset.key); break; }
       case 'model-step': { var ms = current(); if (ms && MODELS) downloadModelStep(ms); break; }
       case 'open-fabcheck': openFabcheck(el); break;
       case 'open-pincheck': openPincheck(el); break;
