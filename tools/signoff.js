@@ -10,8 +10,12 @@
      node tools/signoff.js logout                   forget that sign-in on this computer
      node tools/signoff.js whoami                   the token's login, and whether it opens the data repo
      node tools/signoff.js list [--project P] [--all]
-     node tools/signoff.js pull <review> [dir]      a checkout: scribe.md, reqs.csv, status.md, review.json
+     node tools/signoff.js create <name> [--project P] [--scribe] … --dry-run, then --confirm <code>
+                                                    a new, blank review (FTEs), as the browser's New review
+     node tools/signoff.js pull <review> [dir]      a checkout: scribe.md, reqs.csv, meta.json, status.md, review.json
      node tools/signoff.js status [dir]             offline: local edits, Scribe gaps, and requirements
+     node tools/signoff.js set <field> <value> [dir]  offline: edit one of the review's details in meta.json
+                                                    (name, project, client, number, revision, or stage)
      node tools/signoff.js push [dir] --dry-run     what a push would change, and a code for:
      node tools/signoff.js push [dir] --confirm <code>
      node tools/signoff.js open [dir|review] [--req REQ-004] [--item <check id>]
@@ -23,7 +27,8 @@
    machine-readable output, --config <file>, --token-file <file>, and --force (pull over local edits).
 
    Only push writes. It merges with the review on GitHub as the browser's sync does, rebuilds the
-   summary, proves that nothing but its own records (and the summary) changes, commits with
+   summary, proves that nothing but its own records (and the summary) changes, and of the review's
+   details (meta) only the fields meta.json edits, commits with
    force: false, and reads the file back. It commits only what a dry run showed: --confirm takes
    the code the dry run printed, which stops matching once the files or the review change.
 
@@ -50,6 +55,11 @@ const CHECKOUT_FILE = '.signoff.json';
 const REQ_HEAD = ['ID', 'Requirement', 'Type', 'Discipline', 'Category', 'Source', 'Verification method', 'Status'];
 const REQ_FIELD = { id: 'ref', requirement: 'text', type: 'kind', discipline: 'discipline', category: 'category', source: 'source', 'verification method': 'method', status: 'status' };
 const REQ_EDITABLE = ['text', 'kind', 'discipline', 'category', 'source', 'method', 'status'];
+// The review's details that meta.json holds, as [key in meta.json, field in doc.meta]: what the
+// browser's Details sheet edits as text (the number is stored as meta.board).
+const META_FILE = 'meta.json';
+const META_FIELDS = [['name', 'name'], ['project', 'project'], ['client', 'client'], ['number', 'board'], ['revision', 'revision'], ['stage', 'stage']];
+const META_MAX = { name: 120, project: 80 };   // the browser's maxlength
 const LIST_CAP = 40;   // lines per list in the terminal; status.md has them all
 
 const USAGE = [
@@ -58,8 +68,11 @@ const USAGE = [
   '  node tools/signoff.js login, logout',
   '  node tools/signoff.js whoami',
   '  node tools/signoff.js list [--project P] [--all]',
+  '  node tools/signoff.js create <name> [--project P] [--client C] [--number N] [--revision R] [--stage S]',
+  '                         [--checklists a,b] [--scribe] [--no-reqs] [--description D] --dry-run, then --confirm <code>',
   '  node tools/signoff.js pull <review> [dir] [--force]',
   '  node tools/signoff.js status [dir]',
+  '  node tools/signoff.js set <name|project|client|number|revision|stage> <value> [dir]',
   '  node tools/signoff.js push [dir] --dry-run, then push [dir] --confirm <code>',
   '  node tools/signoff.js open [dir|review] [--req REQ-004] [--item <check id>]',
   '  node tools/signoff.js export [dir|review] [--out file.md]',
@@ -316,11 +329,55 @@ function reqsCsvText(eng, doc) {
 // What pull writes, from the stored document. The engine is deterministic, so these are
 // regenerated from review.json whenever we need to know whether a file was edited.
 function pristine(eng, doc) {
-  return { 'scribe.md': eng.M.specToText(doc), 'reqs.csv': reqsCsvText(eng, doc) };
+  return { 'scribe.md': eng.M.specToText(doc), 'reqs.csv': reqsCsvText(eng, doc), [META_FILE]: metaText(doc) };
 }
 const sameText = (a, b) => String(a).replace(/\r\n?/g, '\n').replace(/\s+$/, '') === String(b).replace(/\r\n?/g, '\n').replace(/\s+$/, '');
 const norm = (v) => String(v == null ? '' : v).trim();
 const clone = (o) => JSON.parse(JSON.stringify(o));
+
+// meta.json: the review's details as the Details sheet shows them, one key per field.
+function metaText(doc) {
+  const m = doc.meta || {}, o = {};
+  META_FIELDS.forEach(([k, f]) => { o[k] = m[f] == null || typeof m[f] === 'object' ? '' : String(m[f]); });
+  return JSON.stringify(o, null, 2) + '\n';
+}
+const META_KEYS = META_FIELDS.map(([k]) => k);
+function metaKey(name) {
+  const k = String(name || '').trim().toLowerCase();
+  return k === 'board' ? 'number' : META_KEYS.indexOf(k) >= 0 ? k : '';
+}
+const metaField = (k) => META_FIELDS.find((x) => x[0] === k)[1];
+
+// What meta.json changes in base.meta: [{ key, field, from, to }]. Values are trimmed, as the
+// browser trims them; the name can't be empty; a stage must be one of this tool's (any case), unless
+// it's the stage the review already has. A key left out is unchanged. Throws on anything else.
+function metaChanges(eng, base, text) {
+  let o;
+  try { o = JSON.parse(String(text || '').replace(/^\uFEFF/, '')); } catch (e) { throw new CliError(META_FILE + ' isn’t valid JSON: ' + e.message, 2); }
+  if (!o || typeof o !== 'object' || Array.isArray(o)) throw new CliError(META_FILE + ' must be one JSON object: { "name": …, "project": … }.', 2);
+  const bad = Object.keys(o).filter((k) => META_KEYS.indexOf(k) < 0);
+  if (bad.length) throw new CliError(META_FILE + ' has ' + joinAnd(bad.map((k) => '“' + k + '”')) + '. It can hold only ' + joinAnd(META_KEYS) + '.', 2);
+  const m = base.meta || {}, out = [];
+  META_FIELDS.forEach(([k, f]) => {
+    if (!(k in o)) return;
+    const v = o[k];
+    if (v != null && typeof v === 'object') throw new CliError(META_FILE + ': “' + k + '” must be text.', 2);
+    let to = norm(v);
+    const from = m[f] == null || typeof m[f] === 'object' ? '' : String(m[f]);
+    if (to === norm(from)) return;
+    if (k === 'name' && !to) throw new CliError(META_FILE + ': the name can’t be empty.', 2);
+    if (META_MAX[k] && to.length > META_MAX[k]) throw new CliError(META_FILE + ': the ' + k + ' is longer than ' + META_MAX[k] + ' characters.', 2);
+    if (k === 'stage') {
+      const stages = eng.C.stages || [], hit = stages.find((s) => s.toLowerCase() === to.toLowerCase());
+      if (!hit) throw new CliError(META_FILE + ': “' + to + '” isn’t a stage in ' + eng.C.product + '. Use one of: ' + stages.join(', ') + '.', 2);
+      to = hit;
+      if (to === from) return;
+    }
+    out.push({ key: k, field: f, from, to });
+  });
+  return out;
+}
+const metaChangeText = (c) => c.key + ' “' + c.from + '” → “' + c.to + '”';
 
 // The longest run of strictly increasing numbers (nulls skipped), as a set of indexes.
 function increasing(vals) {
@@ -433,8 +490,20 @@ function buildLocal(eng, base, files, user) {
   });
   if (specRecords.length) doc.spec = Object.assign({}, doc.spec || {});
   specRecords.forEach((r) => { doc.spec[r.id] = r; });
-  return { doc, records: { reqs: reqRecords, spec: specRecords }, changes: { reqs, spec } };
+
+  // The details: one meta record, stamped, as the browser's Details sheet saves it (updateMeta).
+  const meta = files[META_FILE] == null ? [] : metaChanges(eng, base, files[META_FILE]);
+  let metaRecord = null;
+  if (meta.length) {
+    const next = Object.assign({}, base.meta || {});
+    meta.forEach((c) => { next[c.field] = c.to; });
+    metaRecord = M.stamp(next, user);
+    doc.meta = metaRecord;
+  }
+  return { doc, records: { reqs: reqRecords, spec: specRecords, meta: metaRecord }, changes: { reqs, spec, meta } };
 }
+// How many records a build writes.
+const recordCount = (r) => r.reqs.length + r.spec.length + (r.meta ? 1 : 0);
 
 // What the Scribe tab and Requirements tab would show for `doc`. `text`, the checkout's scribe.md,
 // adds the marks that don't parse, by line. Data keys say untraced; the tab says Unlinked.
@@ -548,11 +617,11 @@ function statusData(ctx, co) {
   // Files as pulled must change nothing. If they do, the text forms can't hold this review
   // exactly (two requirements with one ID do that), and a push would change what nobody edited.
   const roundTrip = buildLocal(ctx.eng, co.base, pristine(ctx.eng, co.base), userName(ctx)).records;
-  const drift = roundTrip.reqs.length + roundTrip.spec.length;
+  const drift = recordCount(roundTrip);
   return {
     review: { id: co.base.id, name: m.name || '', project: m.project || '', stage: m.stage || '', repo: co.meta.repo, pulledAt: co.meta.pulledAt, blob: co.meta.blob },
     warning: drift ? 'The files as pulled would already change ' + plural(drift, 'record') + ' (' +
-      roundTrip.reqs.map((q) => q.ref || q.id).concat(roundTrip.spec.map((s) => s.title || s.id)).join(', ') +
+      roundTrip.reqs.map((q) => q.ref || q.id).concat(roundTrip.spec.map((s) => s.title || s.id), roundTrip.meta ? ['the details'] : []).join(', ') +
       '). This review doesn’t round-trip through scribe.md and reqs.csv, so don’t push it; fix the cause in the browser first (for example, two requirements with one ID).' : '',
     edited: co.edited, missing: co.missing,
     changes: built.changes,
@@ -581,15 +650,16 @@ function statusLines(ctx, st, markdown, cap) {
 
   if (st.warning) L.push((markdown ? '\n**Warning:** ' : '\nWarning: ') + st.warning);
   h('Local edits');
-  if (!st.edited.length) li('None: scribe.md and reqs.csv are as pulled.');
+  if (!st.edited.length) li('None: scribe.md, reqs.csv, and ' + META_FILE + ' are as pulled.');
   else {
     li('Edited: ' + st.edited.join(', '));
+    if (c.meta.length) li('Details changed: ' + c.meta.map(metaChangeText).join('; '));
     if (c.reqs.added.length) li('Requirements added: ' + c.reqs.added.map((q) => q.ref).join(', '));
     if (c.reqs.changed.length) li('Requirements changed: ' + c.reqs.changed.map((q) => q.ref + ' (' + q.fields.join(', ') + ')').join('; '));
     if (c.spec.added.length) li('Sections added: ' + c.spec.added.join('; '));
     if (c.spec.changed.length) li('Sections changed: ' + c.spec.changed.map((s) => s.title + ' (' + s.what.join(', ') + ')').join('; '));
     if (c.spec.deleted.length) li('Sections deleted: ' + c.spec.deleted.join('; '));
-    if (!c.reqs.added.length && !c.reqs.changed.length && !c.spec.added.length && !c.spec.changed.length && !c.spec.deleted.length) li('The edits change nothing in the review.');
+    if (!c.meta.length && !c.reqs.added.length && !c.reqs.changed.length && !c.spec.added.length && !c.spec.changed.length && !c.spec.deleted.length) li('The edits change nothing in the review.');
   }
   if (c.reqs.notInFile.length) li('Not in reqs.csv, so kept as they are: ' + c.reqs.notInFile.join(', ') + '. (Retire one with Status deprecated.)');
   if (st.missing.length) li('Missing, so treated as unedited: ' + st.missing.join(', '));
@@ -692,12 +762,13 @@ async function cmdPull(ctx, args) {
   fs.writeFileSync(path.join(dir, CHECKOUT_FILE), JSON.stringify(meta, null, 2) + '\n');
   const st = statusData(ctx, readCheckout(ctx, dir));
   writeStatusFile(ctx, dir, st);
-  if (ctx.opts.json) return out(ctx, { dir, review: st.review, files: ['review.json', 'scribe.md', 'reqs.csv', 'status.md', CHECKOUT_FILE] });
+  if (ctx.opts.json) return out(ctx, { dir, review: st.review, files: ['review.json', 'scribe.md', 'reqs.csv', META_FILE, 'status.md', CHECKOUT_FILE] });
   const sc = st.now.scribe;
   out(ctx, [
     'Pulled ' + st.review.name + ' into ' + dir,
     '  scribe.md   ' + plural(sc.sections, 'section') + ' (' + sc.untraced + ' unlinked sentences, ' + plural(sc.notes, 'review note') + ')',
     '  reqs.csv    ' + plural(st.now.reqs.total, 'requirement'),
+    '  ' + META_FILE + '   the details: ' + joinAnd(META_KEYS) + ' (`set` edits it)',
     '  status.md   what the tabs would show; `status` refreshes it',
     '  review.json the review as stored: the base for status and push. Don’t edit it.'
   ].join('\n'));
@@ -709,6 +780,118 @@ async function cmdStatus(ctx, args) {
   writeStatusFile(ctx, dir, st);
   if (ctx.opts.json) return out(ctx, st);
   out(ctx, statusLines(ctx, st, false, LIST_CAP).join('\n'));
+}
+
+// create <name> [...] --dry-run | --confirm <code>: a new, blank review in the data repo, as the browser's
+// New review makes one: this tool's default checklists and Requirements, Scribe when asked (from the
+// tool's starter template, config.spec.template), and the summary. Ids come from the code, so the
+// confirm writes the ids its dry run printed. FTEs only; sharing it is left to the browser.
+function codeHash(parts) {
+  const h = require('crypto').createHash('sha256');
+  parts.forEach((v) => h.update(String(v) + '\0'));
+  return h.digest('hex');
+}
+function idMaker(seed) {
+  let n = 0;
+  return (prefix) => prefix + BigInt('0x' + codeHash([seed, 'id', n++]).slice(0, 16)).toString(36).padStart(12, '0').slice(0, 12);
+}
+async function cmdCreate(ctx, args) {
+  const { M, C } = ctx.eng;
+  if (args.length !== 1) throw new CliError('`create <name> [--project P] [--client C] [--number N] [--revision R] [--stage S] [--checklists a,b] [--scribe] [--no-reqs] [--description D] --dry-run`', 2);
+  if (!ctx.opts['dry-run'] && !ctx.opts.confirm) throw new CliError('Run `create … --dry-run` first: it shows the new review and gives the code that `--confirm <code>` needs.', 2);
+  const gh = github(ctx), user = userName(ctx, await gh.account.user());
+  // The same checks as meta.json: name, project and stage as the Details sheet takes them.
+  const blank = { meta: { name: '\u0000', project: '', client: '', board: '', revision: '', stage: '' } };
+  const want = { name: args[0], project: ctx.opts.project || '', client: ctx.opts.client || '', number: ctx.opts.number || '', revision: ctx.opts.revision || '', stage: ctx.opts.stage || C.defaultStage || (C.stages || [])[0] || '' };
+  const ch = metaChanges(ctx.eng, blank, JSON.stringify(want)), v = {};
+  ch.forEach((c) => { v[c.field] = c.to; });
+  const T = await currentTemplates(ctx);
+  const known = T.map((t) => t.id), defaults = C.defaultChecklists || known;
+  let lists = ctx.opts.checklists != null ? String(ctx.opts.checklists).split(',').map((x) => x.trim()).filter(Boolean) : known.filter((id) => defaults.indexOf(id) >= 0);
+  const bad = lists.filter((id) => known.indexOf(id) < 0);
+  if (bad.length) throw new CliError('No checklist ' + joinAnd(bad.map((x) => '“' + x + '”')) + ' in ' + C.product + '. It has: ' + known.join(', ') + '.', 2);
+  if (!ctx.opts['no-reqs']) lists.push('reqs');
+  const scribe = !!ctx.opts.scribe;
+  if (scribe && !C.spec) throw new CliError(C.product + ' has no Scribe.', 2);
+  if (scribe) lists.push('spec');
+  const g = await gather(ctx);
+  if (!g.fte) throw new CliError('Only an FTE’s token can make a review: this one can’t open ' + g.dataRepo + '.', 2);
+  const dup = g.reviews.find((r) => norm(r.doc.meta.name).toLowerCase() === v.name.toLowerCase() && !r.doc.meta.deleted);
+  if (dup) throw new CliError('There is already a ' + C.product + ' review called ' + dup.doc.meta.name + ' (' + dup.doc.id + '). Pull it instead, or choose another name.', 2);
+  const store = gh.store(g.dataRepo), snap = await store.snapshot();
+  const fields = { name: v.name, project: v.project || '', client: v.client || '', board: v.board || '', revision: v.revision || '', stage: v.stage || '', description: norm(ctx.opts.description), profile: [], checklists: lists };
+  const seed = codeHash(['create', JSON.stringify(fields), g.dataRepo, snap.head, user, T.map((t) => t.id + '@' + (t.version || 1)).join(',')]);
+  const newId = idMaker(seed), code = seed.slice(0, 10);
+  const doc = M.newProject(fields, user, T);
+  doc.id = newId(C.ids.project || 'p');
+  doc.meta.reqsDecided = true;
+  if (C.spec) doc.meta.specDecided = true;
+  if (scribe && C.spec.template) {
+    doc.spec = {};
+    M.specSave(doc, null, M.specTemplate(doc), user).forEach((r) => { r = Object.assign({}, r, { id: newId(C.ids.spec || 's') }); doc.spec[r.id] = r; });
+  }
+  const slugs = new Set(g.reviews.map((r) => r.doc.slug));
+  let slug = doc.slug, k = 2;
+  while (slugs.has(slug)) slug = doc.slug + '-' + k++;
+  doc.slug = slug;
+  const file = 'projects/' + doc.id + '.json';
+  if (snap.entries.some((e) => e.path === file)) throw new CliError(file + ' is already in ' + g.dataRepo + '. Nothing was written.', 1);
+  const text = M.stableStringify(M.withSummary(doc, (d) => M.projectSummary(d, T)));
+  if (recordCount(buildLocal(ctx.eng, JSON.parse(text), pristine(ctx.eng, JSON.parse(text)), user).records)) throw new CliError('The new review wouldn’t round-trip through a checkout. Nothing was written.', 1);
+  const names = (ids) => ids.map((id) => id === 'reqs' ? 'Requirements' : id === 'spec' ? ((C.spec && C.spec.label) || 'Scribe') : ((T.find((t) => t.id === id) || {}).name || id));
+  const L = [(ctx.opts.confirm ? 'Creating ' : 'Dry run: create ') + 'the ' + C.product + ' review ' + doc.meta.name + ' (' + doc.id + ') in ' + g.dataRepo + ' (' + file + '), stamped ' + user,
+    '  Details: ' + META_FIELDS.map(([key, f]) => key + ' “' + (doc.meta[f] || '') + '”').join(', '),
+    '  Checklists and tabs: ' + joinAnd(names(lists)),
+    scribe ? '  ' + ((C.spec && C.spec.label) || 'Scribe') + ': ' + (doc.spec ? plural(Object.keys(doc.spec).length, 'starter section') + ' from the tool’s template' : 'empty') : '',
+    '  Nothing else in ' + g.dataRepo + ' changes: this is one new file. Sharing it, and People, are left to the browser.'].filter(Boolean);
+  if (ctx.opts['dry-run']) {
+    if (ctx.opts.json) return out(ctx, { written: false, code, id: doc.id, name: doc.meta.name, repo: g.dataRepo, path: file });
+    const argv = (ctx.argv || []).filter((a) => a !== '--dry-run' && a !== '--json').map((a) => '"' + String(a).replace(/"/g, '\\"') + '"');
+    return out(ctx, L.concat(['Nothing was written. To write exactly this, run:', '  "' + slash(ctx.io.nodePath || process.execPath) + '" "' + slash(__filename) + '" ' + argv.join(' ') + ' --confirm ' + code]).join('\n'));
+  }
+  if (String(ctx.opts.confirm) !== code) throw new CliError('That code is for another review: the command, the data repo, or the checklists changed since that dry run. Nothing was written. Run the dry run again.', 2);
+  let s2 = snap, commit = null;
+  for (let attempt = 1; !commit; attempt++) {
+    try {
+      commit = await store.commit(s2, [{ path: file, text, label: doc.meta.name }], C.product + ' (command line): ' + doc.meta.name + ': created\n\nCreated by ' + user + ' with tools/signoff.js.');
+    } catch (err) {
+      if (!(err.status === 422 || err.status === 409) || attempt >= 4) throw err;
+      s2 = await store.snapshot();
+      if (s2.entries.some((e) => e.path === file)) throw new CliError(file + ' appeared on GitHub while writing. Nothing was written.', 2);
+    }
+  }
+  const after = await store.snapshot(), e = after.entries.find((x) => x.path === file);
+  if (!e || (await store.blob(e.sha)) !== text) throw new CliError('Created (' + (commit.html_url || commit.sha) + '), but reading it back gave something else. Check it in the browser before going on.', 1);
+  const link = String(C.hostedBase || '').replace(/\/$/, '') + '/' + C.repos.toolRepo + '/index.html?project=' + encodeURIComponent(doc.id);
+  if (ctx.opts.json) return out(ctx, { written: true, id: doc.id, commit: commit.sha, url: commit.html_url || '', link });
+  out(ctx, L.concat(['Created: ' + (commit.html_url || commit.sha) + ' (read back: it matches)', 'Pull it with `pull ' + doc.id + '`. In the browser: ' + link]).join('\n'));
+}
+
+// set <field> <value> [dir]: edits one key of the checkout's meta.json (offline). Push sends it.
+async function cmdSet(ctx, args) {
+  const key = metaKey(args[0]);
+  if (!key) throw new CliError('Which field? `set <' + META_KEYS.join('|') + '> <value> [dir]`', 2);
+  if (args.length < 2) throw new CliError('`set ' + key + ' <value> [dir]` needs a value (quote it if it has spaces; "" clears it).', 2);
+  const dir = path.resolve(ctx.io.cwd, args[2] || '.');
+  const co = readCheckout(ctx, dir);
+  let o;
+  try { o = JSON.parse(String(co.files[META_FILE]).replace(/^\uFEFF/, '')); } catch (e) { throw new CliError(META_FILE + ' isn’t valid JSON: ' + e.message + '. Fix it by hand, or delete it to start from the review as pulled.', 2); }
+  if (!o || typeof o !== 'object' || Array.isArray(o)) o = {};
+  const next = {};
+  META_KEYS.forEach((k) => { if (k in o) next[k] = o[k]; });
+  Object.keys(o).forEach((k) => { if (!(k in next)) next[k] = o[k]; });   // metaChanges reports strays
+  next[key] = String(args[1]);
+  const text = JSON.stringify(next, null, 2) + '\n';
+  const changes = metaChanges(ctx.eng, co.base, text);   // validates before anything is written
+  fs.writeFileSync(path.join(dir, META_FILE), text);
+  const st = statusData(ctx, readCheckout(ctx, dir));
+  writeStatusFile(ctx, dir, st);
+  if (ctx.opts.json) return out(ctx, { file: path.join(dir, META_FILE), changes });
+  out(ctx, [
+    'Set ' + key + ' in ' + path.join(dir, META_FILE) + '.',
+    changes.length ? 'Details changed since the pull: ' + changes.map(metaChangeText).join('; ') : 'The details are as pulled.',
+    'Nothing is pushed until `push --dry-run`, then `push --confirm <code>`.'
+  ].join('\n'));
 }
 
 // A review's document: from a checkout (with its edits when `local`), else from GitHub.
@@ -756,7 +939,7 @@ const MAP_KEYS = ['items', 'sections', 'comments', 'custom', 'reqs', 'revisions'
 
 function pushCode(co, remoteSha, user) {
   const h = require('crypto').createHash('sha256');
-  [co.meta.repo, co.meta.path, co.meta.blob, remoteSha, co.files['scribe.md'], co.files['reqs.csv'], user].forEach((v) => h.update(String(v) + '\0'));
+  [co.meta.repo, co.meta.path, co.meta.blob, remoteSha, co.files['scribe.md'], co.files['reqs.csv'], user, co.files[META_FILE]].forEach((v) => h.update(String(v) + '\0'));
   return h.digest('hex').slice(0, 10);
 }
 
@@ -776,7 +959,7 @@ async function currentTemplates(ctx) {
 function differences(M, a, b, touched) {
   const out = [], keys = new Set(Object.keys(a).concat(Object.keys(b)));
   keys.forEach((k) => {
-    if (k === 'summary') return;
+    if (k === 'summary' || (k === 'meta' && touched.meta === true)) return;
     const x = a[k], y = b[k];
     if (MAP_KEYS.indexOf(k) >= 0) {
       new Set(Object.keys(x || {}).concat(Object.keys(y || {}))).forEach((id) => {
@@ -794,7 +977,7 @@ async function planPush(ctx, co) {
   const st = statusData(ctx, co);
   if (st.warning) throw new CliError(st.warning, 2);
   const built = buildLocal(ctx.eng, co.base, co.files, user);
-  const plan = { user, changes: built.changes, records: built.records.reqs.length + built.records.spec.length };
+  const plan = { user, changes: built.changes, records: recordCount(built.records) };
   if (!plan.records) return plan;
 
   const store = gh.store(co.meta.repo), snap = await store.snapshot();
@@ -822,6 +1005,12 @@ async function planPush(ctx, co) {
     throw new CliError(joinAnd(stale) + (stale.length === 1 ? ' was' : ' were') + ' edited on GitHub since the pull, and this push would undo that. Nothing was pushed. ' +
       'Copy scribe.md and reqs.csv aside, pull again with --force, and make the change to ' + (stale.length === 1 ? 'it' : 'them') + ' again.', 2);
   }
+  // The details are one record, so newer wins would undo whatever was changed there on GitHub since
+  // the pull (a checklist ticked, the review archived), not just the fields edited here.
+  if (built.records.meta && M.stableStringify(remote.meta) !== M.stableStringify(co.base.meta)) {
+    throw new CliError('The review’s details (name, stage, checklists, …) were changed on GitHub since the pull, and this push would undo that. Nothing was pushed. ' +
+      'Copy ' + META_FILE + ', scribe.md, and reqs.csv aside, pull again with --force, and make the change again.', 2);
+  }
 
   // The browser's merge: per record, newer wins; a section edited on both sides keeps a conflict copy.
   // Three ways against review.json, the review as pulled: only a section edited in this checkout can
@@ -833,9 +1022,9 @@ async function planPush(ctx, co) {
   // What's pushed must round-trip too, or the next pull can't be pushed (a requirement added here
   // and another on GitHub with the same ID, say).
   const again = buildLocal(ctx.eng, written, pristine(ctx.eng, written), user).records;
-  if (again.reqs.length + again.spec.length) {
+  if (recordCount(again)) {
     throw new CliError('Merged with GitHub, the review wouldn’t round-trip through scribe.md and reqs.csv (' +
-      again.reqs.map((q) => q.ref || q.id).concat(again.spec.map((s) => s.title || s.id)).join(', ') +
+      again.reqs.map((q) => q.ref || q.id).concat(again.spec.map((s) => s.title || s.id), again.meta ? ['the details'] : []).join(', ') +
       '); two requirements with one ID do that. Nothing was pushed. Pull again, give each requirement its own ID, and push.', 2);
   }
 
@@ -846,7 +1035,16 @@ async function planPush(ctx, co) {
   Object.keys(merged.spec || {}).forEach((id) => {
     if (!(remote.spec || {})[id] && !(built.doc.spec || {})[id]) { touched.spec.add(id); conflicts.push(merged.spec[id].title || id); }
   });
-  const extra = differences(M, remote, written, touched);
+  // The details: only the fields meta.json edits, and the stamp, may differ.
+  if (built.records.meta) {
+    touched.meta = true;
+    const may = new Set(built.changes.meta.map((c) => c.field).concat(['updatedAt', 'updatedBy']));
+    const a = remote.meta || {}, b = written.meta || {};
+    new Set(Object.keys(a).concat(Object.keys(b))).forEach((k) => {
+      if (!may.has(k) && M.stableStringify(a[k]) !== M.stableStringify(b[k])) touched.metaExtra = (touched.metaExtra || []).concat(['meta.' + k]);
+    });
+  }
+  const extra = differences(M, remote, written, touched).concat(touched.metaExtra || []);
   if (extra.length) {
     throw new CliError('Pushing would change more than these edits (' + extra.slice(0, 10).join(', ') + (extra.length > 10 ? ', …' : '') +
       '). Nothing was pushed. The review on GitHub may hold something this copy of the tool doesn’t know: update the tool and pull again.', 1);
@@ -856,6 +1054,7 @@ async function planPush(ctx, co) {
   ['reqs', 'spec'].forEach((k) => built.records[k].forEach((r) => {
     if (M.stableStringify((written[k] || {})[r.id]) !== M.stableStringify(r)) lost.push(k === 'reqs' ? (r.ref || r.id) : (r.title || r.id));
   }));
+  if (built.records.meta && M.stableStringify(written.meta) !== M.stableStringify(built.records.meta)) lost.push('the details');
   return Object.assign(plan, {
     store, snap, remoteSha: entry.sha, remoteChanged: entry.sha !== co.meta.blob, text, conflicts, lost,
     summary: { before: summaryLine(remote.summary || {}), after: summaryLine(written.summary || {}) },
@@ -874,6 +1073,7 @@ function summaryLine(s) {
 function planLines(ctx, co, p, dir) {
   const c = p.changes, L = [];
   L.push((ctx.opts.confirm ? 'Pushing ' : 'Dry run: push ') + co.base.meta.name + ' to ' + co.meta.repo + ' (' + co.meta.path + '), stamped ' + p.user);
+  if (c.meta.length) L.push('  Details changed (' + c.meta.length + '): ' + c.meta.map(metaChangeText).join('; '));
   if (c.reqs.added.length) L.push('  Requirements added (' + c.reqs.added.length + '): ' + c.reqs.added.map((q) => q.ref).join(', '));
   if (c.reqs.changed.length) L.push('  Requirements changed (' + c.reqs.changed.length + '): ' + c.reqs.changed.map((q) => q.ref + ' (' + q.fields.join(', ') + ')').join('; '));
   if (c.spec.added.length) L.push('  Sections added (' + c.spec.added.length + '): ' + c.spec.added.join('; '));
@@ -895,6 +1095,7 @@ function planLines(ctx, co, p, dir) {
 function commitMessage(ctx, co, p) {
   const c = p.changes, parts = [];
   const n = (list, what, verb) => { if (list.length) parts.push(plural(list.length, what) + ' ' + verb); };
+  if (c.meta.length) parts.push(joinAnd(c.meta.map((x) => x.key)) + ' changed');
   n(c.reqs.added, 'requirement', 'added'); n(c.reqs.changed, 'requirement', 'changed');
   n(c.spec.added, 'section', 'added'); n(c.spec.changed, 'section', 'changed'); n(c.spec.deleted, 'section', 'deleted');
   return ctx.eng.C.product + ' (command line): ' + co.base.meta.name + ': ' + joinAnd(parts) + '\n\nPushed by ' + p.user + ' with tools/signoff.js.';
@@ -905,7 +1106,7 @@ async function cmdPush(ctx, args) {
   const co = readCheckout(ctx, dir);
   if (!ctx.opts['dry-run'] && !ctx.opts.confirm) throw new CliError('Run `push --dry-run` first: it shows the change and gives the code that `push --confirm <code>` needs.', 2);
   const p = await planPush(ctx, co);
-  if (!p.records) return out(ctx, ctx.opts.json ? { pushed: false, records: 0 } : 'Nothing to push: scribe.md and reqs.csv change nothing in the review.');
+  if (!p.records) return out(ctx, ctx.opts.json ? { pushed: false, records: 0 } : 'Nothing to push: scribe.md, reqs.csv, and ' + META_FILE + ' change nothing in the review.');
   if (ctx.opts['dry-run']) {
     if (ctx.opts.json) return out(ctx, { pushed: false, code: p.code, changes: p.changes, remoteChanged: p.remoteChanged, conflicts: p.conflicts, lost: p.lost, summary: p.summary });
     return out(ctx, planLines(ctx, co, p, dir).join('\n'));
@@ -978,7 +1179,7 @@ function skillText(ctx) {
   const L = [];
   L.push('---');
   L.push('name: signoff');
-  L.push('description: Work with Signoff design reviews (' + joinAnd(tools.map((t) => t.cfg.product)) + ') from the terminal. List reviews, pull a review\'s Scribe description and requirements into plain files, see what is unlinked or broken, and push edits back after the user approves a dry run. Use whenever a task reads or changes a Signoff review\'s Scribe text or requirements, such as describing firmware from its code or keeping requirements in step with it.');
+  L.push('description: Work with Signoff design reviews (' + joinAnd(tools.map((t) => t.cfg.product)) + ') from the terminal. List reviews, pull a review\'s Scribe description, requirements, and details (name, project, client, number, revision, stage) into plain files, see what is unlinked or broken, and push edits back after the user approves a dry run. Use whenever a task reads or changes a Signoff review\'s Scribe text, requirements, or details, such as describing firmware from its code, keeping requirements in step with it, or renaming a review or moving it to another project.');
   L.push('---');
   L.push('');
   L.push('# Signoff reviews from the terminal');
@@ -1000,8 +1201,10 @@ function skillText(ctx) {
   L.push('| `signoff login` | Sign in with GitHub: prints a code to enter at github.com/login/device, then waits. The user runs it in their own terminal, since it waits on them |');
   L.push('| `signoff whoami` | The GitHub login, the name edits are stamped with, and whether the token opens the data repo |');
   L.push('| `signoff list [--project P] [--all]` | Every review the token reaches: id, name, project, stage, progress, and Scribe gaps |');
+  L.push('| `signoff create <name> [--project P] [--client C] [--number N] [--revision R] [--stage S] [--checklists a,b] [--scribe] [--no-reqs] --dry-run` | A new, blank review, as the browser\'s New review makes one: the tool\'s default checklists and Requirements, and Scribe (from its starter template) with `--scribe`. Then the printed `--confirm <code>` command, only after the user approves. Then `pull` it |');
   L.push('| `signoff pull <review> [dir]` | A checkout of one review' + (checkouts ? ' (by default in `' + checkouts + '/<tool>/<review>`)' : '') + '. `<review>` is an id, a slug, or a name |');
   L.push('| `signoff status [dir]` | Offline: what the edits would change, and every gap. Rewrites `status.md` |');
+  L.push('| `signoff set <field> <value> [dir]` | Offline: edits one of the review\'s details in `meta.json`: `name`, `project`, `client`, `number`, `revision`, or `stage`. Quote a value with spaces |');
   L.push('| `signoff push [dir] --dry-run` | Exactly what a push would change, and a confirm code |');
   L.push('| `signoff push [dir] --confirm <code>` | Commits that change. Only after the user approves the dry run |');
   L.push('| `signoff open [dir or review] [--req REQ-004]` | A link to the review, or one requirement, in the browser |');
@@ -1013,7 +1216,7 @@ function skillText(ctx) {
   L.push('');
   L.push('1. `signoff list`, then `signoff pull <review>`. Note the checkout folder it prints.');
   L.push('2. Read `status.md`, `scribe.md`, and `reqs.csv` there.');
-  L.push('3. Edit only `scribe.md` and `reqs.csv`. Never edit `review.json` or `.signoff.json`.');
+  L.push('3. Edit only `scribe.md`, `reqs.csv`, and `meta.json` (or use `signoff set`). Never edit `review.json` or `.signoff.json`.');
   L.push('4. Run `signoff status` after each round of edits. It counts what the Scribe tab shows (sections, linked, standard, `@req`, review notes, and unlinked sentences) and lists every gap. Before going on, fix every broken link, mark that doesn\'t parse, and link name with no section. If it prints a line starting `Warning:` (two requirements with one ID cause one), stop and tell the user: that review can\'t be pushed from a checkout.');
   L.push('5. Run `signoff push --dry-run` and show the user its whole output. Its Summary line is the summary stored on GitHub, then the one the push writes. After a tool update the counts can differ in places nobody edited, because they\'re recomputed; that\'s expected, but say so.');
   L.push('6. Only after the user approves that dry run, run the confirm command it printed (`push … --confirm <code>`). An edit after the dry run makes the code stale: dry-run again and show the user again.');
@@ -1066,6 +1269,20 @@ function skillText(ctx) {
   L.push('- **Discipline** is `sys`, `ee`, `me`, `fw`, or `other` (blank means the tool\'s own). **Category** groups them. **Source** says where it came from: a file and line, a document, or a meeting.');
   L.push('- A row left out is kept, never deleted. Retire a requirement with Status `deprecated`. Deleting one, and its Verified state and evidence, are done in the browser.');
   L.push('');
+  L.push('## meta.json: the details');
+  L.push('');
+  L.push('The review\'s details, as the browser\'s Details sheet edits them. Edit the values, or run `signoff set <field> <value>`:');
+  L.push('');
+  L.push('```');
+  L.push('{ "name": "Main PCBA", "project": "Smart Thermostat", "client": "Acme Climate", "number": "DT-1042", "revision": "B", "stage": "Layout" }');
+  L.push('```');
+  L.push('');
+  L.push('- **name** is what the review is called (never empty). **project** is the client project it belongs to: the sidebar groups by it, and Signoff PL offers the reviews tagged with a PL project\'s client project.');
+  L.push('- **number** is the board, part, or firmware number. **stage** is one of the tool\'s stages:');
+  tools.forEach((t) => L.push('  - ' + t.cfg.product + ': ' + (t.cfg.stages || []).join(', ') + '.'));
+  L.push('- Checklists, the profile, and archiving are left to the browser. The review\'s id and slug never change, so a renamed review keeps its links.');
+  L.push('- The details are one record. If they were changed in the browser since the pull, push refuses: pull again and make the change again.');
+  L.push('');
   L.push('## Rules');
   L.push('');
   L.push('- **Review data is private.** A checkout holds a client\'s design. Never copy it, or text from it, into a public repo, a commit message, an issue, or anything sent outside this machine, and never create a checkout inside a Signoff tool folder (`pull` refuses).');
@@ -1074,6 +1291,14 @@ function skillText(ctx) {
   L.push('- **One writer per review.** If someone may be editing the same review in the browser, say so before pushing. The dry run says whether the review changed on GitHub since the pull, and push merges such changes, but it refuses to overwrite a requirement edited there.');
   L.push('- **Say what is uncertain.** When describing existing code or a design, write what it does, not what it should do. Put doubts and contradictions in `Check:` notes, with file and line, rather than guessing.');
   L.push('');
+  // Signoff PL's own command line, when it sits beside this tool: products and their Parts.
+  const pl = path.join(path.dirname(TOOL_ROOT), 'signoff_pl', 'tools', 'signoff_pl.js');
+  if (fs.existsSync(pl)) {
+    L.push('## Signoff PL: products and their Parts');
+    L.push('');
+    L.push('A Signoff PL project is a whole product whose Parts link these reviews. Its own command line, `"' + node + '" "' + slash(pl) + '"`, lists PL projects (`list`, `show`, `designs`), creates one (`create`), links reviews as Parts (`link`, `claim`), adds and renames assemblies (`add-assembly`, `rename`), and edits a project\'s details (`set`), with the same dry run and confirm. Run its `skill` command for the details.');
+    L.push('');
+  }
   L.push('## If something goes wrong');
   L.push('');
   L.push('- "No GitHub token": run `signoff whoami`, and ask the user to run `signoff login` in their own terminal (it shows a code to enter on GitHub), or to set `SIGNOFF_TOKEN`, sign in with `gh auth login`, or set `tokenFile` in `~/.signoff/config.json`.');
@@ -1098,7 +1323,7 @@ async function cmdSkill(ctx) {
 // ── Main ───────────────────────────────────────────────────
 function out(ctx, v) { ctx.io.out((typeof v === 'string' ? v : JSON.stringify(v, null, 2)) + '\n'); }
 
-const VALUE_OPTS = ['project', 'req', 'item', 'out', 'config', 'token-file', 'assets', 'confirm', 'install'];
+const VALUE_OPTS = ['project', 'req', 'item', 'out', 'config', 'token-file', 'assets', 'confirm', 'install', 'client', 'number', 'revision', 'stage', 'checklists', 'description'];
 function parseArgs(argv) {
   const args = [], opts = {};
   for (let i = 0; i < argv.length; i++) {
@@ -1115,7 +1340,7 @@ function parseArgs(argv) {
   return { cmd: args.shift(), args, opts };
 }
 
-const COMMANDS = { login: cmdLogin, logout: cmdLogout, whoami: cmdWhoami, list: cmdList, pull: cmdPull, status: cmdStatus, push: cmdPush, open: cmdOpen, export: cmdExport, skill: cmdSkill };
+const COMMANDS = { login: cmdLogin, logout: cmdLogout, whoami: cmdWhoami, list: cmdList, create: cmdCreate, pull: cmdPull, status: cmdStatus, set: cmdSet, push: cmdPush, open: cmdOpen, export: cmdExport, skill: cmdSkill };
 
 // io: { env, cwd, home, out(text), err(text), fetch, gh: false to skip `gh auth token`, sleep(ms) } (tests pass their own).
 async function run(argv, io) {
@@ -1126,7 +1351,7 @@ async function run(argv, io) {
     const fn = COMMANDS[cmd];
     if (!fn) throw new CliError('Unknown command “' + cmd + '”.\n\n' + USAGE, 2);
     const eng = loadEngine(opts.assets || io.env.SIGNOFF_ASSETS);
-    const ctx = { eng, io, opts, config: readConfig(io, opts) };
+    const ctx = { eng, io, opts, argv, config: readConfig(io, opts) };
     if (cmd !== 'login' && cmd !== 'logout' && cmd !== 'skill' && !(io.env.SIGNOFF_TOKEN && io.env.SIGNOFF_TOKEN.trim()) && !opts['token-file']) await renewSignIn(io, ctx.config);
     await fn(ctx, args);
     return 0;

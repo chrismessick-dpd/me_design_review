@@ -236,7 +236,7 @@ test('status on a fresh checkout: no local edits, and the gaps the tab shows', a
   ok(st.now.scribe.lists.flagged.some((x) => /LED pulse/.test(x.text)), 'the @req sentence');
   ok(st.now.scribe.lists.undescribed.some((x) => x.ref === 'REQ-003'), 'REQ-003 not described');
   ok(!st.now.scribe.lists.undescribed.some((x) => x.ref === 'REQ-004'), 'a deprecated requirement needs no description');
-  ok(/None: scribe\.md and reqs\.csv are as pulled/.test(fs.readFileSync(path.join(CO, 'status.md'), 'utf8')), 'status.md');
+  ok(/None: scribe\.md, reqs\.csv, and meta\.json are as pulled/.test(fs.readFileSync(path.join(CO, 'status.md'), 'utf8')), 'status.md');
 });
 
 test('status: a new requirement and a new section that links it, by ref', async () => {
@@ -447,7 +447,7 @@ test('push --confirm commits exactly the change, reads it back, and refreshes th
   const st = (await sh(['status', PD, '--json'])).json();
   eq([st.edited, st.warning], [[], '']);
   eq(JSON.parse(fs.readFileSync(path.join(PD, '.signoff.json'), 'utf8')).blob, cli.gitBlobSha(Buffer.from(gh.files(DATA)['projects/' + fixture.id + '.json'])));
-  eq((await sh(['push', PD, '--dry-run'])).out.trim(), 'Nothing to push: scribe.md and reqs.csv change nothing in the review.');
+  eq((await sh(['push', PD, '--dry-run'])).out.trim(), 'Nothing to push: scribe.md, reqs.csv, and meta.json change nothing in the review.');
 });
 
 test('push: someone else’s push to another file first is retried on top of it', async () => {
@@ -603,6 +603,151 @@ test('status: a Check: line is a review note, not unlinked text, and a mark that
   const lines = fs.readFileSync(path.join(dir, 'scribe.md'), 'utf8').split('\n');
   ok(lst.marks.some((m) => /timer runs/.test(lines[m.line - 1])), 'broken mark: ' + JSON.stringify(lst.marks));
   ok(/Review notes \(Check:\)/.test(fs.readFileSync(path.join(dir, 'status.md'), 'utf8')), 'status.md lists notes');
+});
+
+// ── The details (meta.json, set) ───────────────────────────
+const readMeta = (dir) => JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
+const STAGE = (C.stages || [])[1] || (C.stages || [])[0];
+
+test('pull writes meta.json with the details; set edits it offline and refuses what the browser would', async () => {
+  const dir = path.join(TMP, 'meta-set');
+  eq((await sh(['pull', fixture.id, dir])).code, 0);
+  const m = remoteDoc(fixture.id).meta;
+  eq(readMeta(dir), { name: m.name, project: m.project, client: m.client, number: m.board, revision: m.revision, stage: m.stage });
+  const before = writes();
+  let r = await sh(['set', 'project', 'Smart Thermostat Gen 2', dir]);
+  eq(r.code, 0, r.err);
+  ok(/project “Test Project” → “Smart Thermostat Gen 2”/.test(r.out), r.out);
+  eq(readMeta(dir).project, 'Smart Thermostat Gen 2');
+  r = await sh(['set', 'stage', STAGE.toUpperCase(), dir]);
+  eq(r.code, 0, r.err);
+  eq(readMeta(dir).stage, STAGE.toUpperCase(), 'the file keeps what was typed');
+  let st = (await sh(['status', dir, '--json'])).json();
+  eq(st.edited, ['meta.json']);
+  eq(st.changes.meta.map((c) => [c.key, c.to]), [['project', 'Smart Thermostat Gen 2']].concat(STAGE === m.stage ? [] : [['stage', STAGE]]), 'the stage is the tool’s own spelling');
+  ok(/Details changed: project/.test(fs.readFileSync(path.join(dir, 'status.md'), 'utf8')), 'status.md');
+  const was = fs.readFileSync(path.join(dir, 'meta.json'), 'utf8');
+  for (const [args, why] of [[['set', 'stage', 'Nope', dir], /isn’t a stage/], [['set', 'name', '  ', dir], /can’t be empty/],
+    [['set', 'colour', 'red', dir], /Which field/], [['set', 'name', 'x'.repeat(121), dir], /longer than 120/], [['set', 'name'], /needs a value/]]) {
+    r = await sh(args);
+    eq(r.code, 2, args.join(' '));
+    ok(why.test(r.err), r.err);
+  }
+  eq(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'), was, 'a refused set writes nothing');
+  r = await sh(['set', 'board', 'DT-9', dir]);
+  eq([r.code, readMeta(dir).number], [0, 'DT-9'], '“board” is the number');
+  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ name: m.name, archived: true }));
+  r = await sh(['status', dir]);
+  eq(r.code, 2);
+  ok(/“archived”/.test(r.err), r.err);
+  eq(writes(), before, 'set and status write nothing to GitHub');
+});
+
+test('push sends only the details edited: dry run, confirm, the proof, and read-back', async () => {
+  const dir = path.join(TMP, 'meta-push');
+  eq((await sh(['pull', sharedDoc.id, dir])).code, 0);
+  // An earlier test left a field this tool doesn't know in the shared review; start from a clean file.
+  gh.edit(SHARED, 'projects/' + sharedDoc.id + '.json', fileText(sharedDoc));
+  eq((await sh(['pull', sharedDoc.id, dir, '--force'])).code, 0);
+  const before = JSON.parse(gh.files(SHARED)['projects/' + sharedDoc.id + '.json']);
+  eq((await sh(['set', 'name', 'CLI Renamed Firmware', dir])).code, 0);
+  eq((await sh(['set', 'project', 'Renamed Project', dir])).code, 0);
+  const n = writes();
+  let r = await sh(['push', dir, '--dry-run']);
+  eq(r.code, 0, r.err);
+  ok(r.out.indexOf('Details changed (2): name “CLI Shared Firmware” → “CLI Renamed Firmware”; project “Shared Project” → “Renamed Project”') >= 0, r.out);
+  eq(writes(), n, 'the dry run wrote');
+  const code = codeOf(r);
+  // An edit after the dry run makes its code stale.
+  eq((await sh(['set', 'client', 'Someone', dir])).code, 0);
+  r = await sh(['push', dir, '--confirm', code]);
+  eq(r.code, 2);
+  ok(/another change/.test(r.err), r.err);
+  eq((await sh(['set', 'client', before.meta.client, dir])).code, 0);
+  eq(codeOf(await sh(['push', dir, '--dry-run'])), code, 'the same files give the same code');
+  r = await sh(['push', dir, '--confirm', code]);
+  eq(r.code, 0, r.err);
+  ok(/read back: it matches/.test(r.out), r.out);
+  const after = JSON.parse(gh.files(SHARED)['projects/' + sharedDoc.id + '.json']);
+  eq([after.meta.name, after.meta.project, after.meta.updatedBy], ['CLI Renamed Firmware', 'Renamed Project', 'Ari Chen']);
+  ok(after.meta.updatedAt > before.meta.updatedAt, 'stamped now');
+  // Nothing else: every other key, and every other field of meta.
+  Object.keys(before).concat(Object.keys(after)).forEach((k) => { if (k !== 'meta' && k !== 'summary') eq(after[k], before[k], k); });
+  Object.keys(before.meta).forEach((k) => { if (['name', 'project', 'updatedAt', 'updatedBy'].indexOf(k) < 0) eq(after.meta[k], before.meta[k], 'meta.' + k); });
+  eq(after.slug, before.slug, 'the slug stays, as in the browser');
+  eq([after.summary.name, after.summary.project], ['CLI Renamed Firmware', 'Renamed Project'], 'the summary PL reads');
+  eq(M.stableStringify(M.withSummary(after, summarize)), gh.files(SHARED)['projects/' + sharedDoc.id + '.json'], 'the summary is the browser’s');
+  ok(/: CLI Shared Firmware: name and project changed/.test(gh.commitMessages(SHARED)[0]), gh.commitMessages(SHARED)[0]);
+  eq(readMeta(dir).name, 'CLI Renamed Firmware', 'meta.json starts from what was pushed');
+  ok(/Nothing to push/.test((await sh(['push', dir, '--dry-run'])).out), 'nothing left');
+});
+
+test('push refuses a details edit when the details changed on GitHub since the pull', async () => {
+  const dir = path.join(TMP, 'meta-stale');
+  eq((await sh(['pull', fixture.id, dir])).code, 0);
+  eq((await sh(['set', 'revision', 'Z', dir])).code, 0);
+  const theirs = remoteDoc(fixture.id);
+  theirs.meta = M.stamp(Object.assign({}, theirs.meta, { archived: true }), 'Sam Patel');
+  const was = gh.files(DATA)['projects/' + fixture.id + '.json'];
+  gh.edit(DATA, 'projects/' + fixture.id + '.json', M.stableStringify(theirs));
+  const n = writes(), r = await sh(['push', dir, '--dry-run']);
+  eq(r.code, 2);
+  ok(/details .* were changed on GitHub/.test(r.err) && /Nothing was pushed/.test(r.err), r.err);
+  eq(writes(), n);
+  gh.edit(DATA, 'projects/' + fixture.id + '.json', was);
+});
+
+test('a checkout from before meta.json: no file is no edit, and set makes it', async () => {
+  const dir = path.join(TMP, 'meta-old');
+  eq((await sh(['pull', fixture.id, dir])).code, 0);
+  fs.rmSync(path.join(dir, 'meta.json'));
+  let st = (await sh(['status', dir, '--json'])).json();
+  eq([st.edited, st.missing, st.changes.meta], [[], ['meta.json'], []]);
+  ok(/Nothing to push/.test((await sh(['push', dir, '--dry-run'])).out));
+  eq((await sh(['set', 'client', 'Acme Test', dir])).code, 0);
+  st = (await sh(['status', dir, '--json'])).json();
+  eq(st.changes.meta.map((c) => c.key), ['client']);
+  eq(readMeta(dir).name, remoteDoc(fixture.id).meta.name, 'the other fields as pulled');
+});
+
+// ── create: a new, blank review ────────────────────────────
+const confirmArgs = (r) => {
+  const line = r.out.split('\n').find((l) => /--confirm \w+$/.test(l));
+  return line.slice(line.indexOf('.js" ') + 5).match(/"(?:[^"\\]|\\.)*"|\S+/g).map((x) => x[0] === '"' ? x.slice(1, -1).replace(/\\"/g, '"') : x);
+};
+test('create: a dry run, then exactly that review, read back, and pullable', async () => {
+  const n = writes();
+  let r = await sh(['create', 'CLI New Board']);
+  eq(r.code, 2, 'needs a dry run');
+  const args = ['create', 'CLI New Board', '--project', 'Smart Thermostat Gen 2', '--number', 'DT-2001', '--stage', STAGE.toLowerCase()].concat(C.spec ? ['--scribe'] : [], ['--dry-run']);
+  const d = await sh(args);
+  eq(d.code, 0, d.err);
+  eq(writes(), n, 'the dry run wrote');
+  const id = new RegExp('\\((' + C.ids.project + '\\w+)\\)').exec(d.out)[1];
+  ok(/project “Smart Thermostat Gen 2”/.test(d.out) && d.out.indexOf('stage “' + STAGE + '”') >= 0 && /Requirements/.test(d.out), d.out);
+  eq((await sh(args)).out, d.out, 'the same plan twice');
+  const wrong = confirmArgs(d); wrong[wrong.length - 1] = '0000000000';
+  eq((await sh(wrong)).code, 2);
+  r = await sh(confirmArgs(d));
+  eq(r.code, 0, r.err);
+  ok(/read back: it matches/.test(r.out), r.out);
+  const doc = remoteDoc(id);
+  eq([doc.meta.name, doc.meta.project, doc.meta.board, doc.meta.stage, doc.createdBy, doc.meta.reqsDecided], ['CLI New Board', 'Smart Thermostat Gen 2', 'DT-2001', STAGE, 'Ari Chen', true]);
+  ok(doc.meta.checklists.indexOf('reqs') >= 0 && M.reqsEnabled(doc) && (!C.spec || M.specEnabled(doc)), doc.meta.checklists.join(','));
+  if (C.spec && C.spec.template) ok(M.liveSpec(doc).length > 0, 'starter sections');
+  eq(gh.files(DATA)['projects/' + id + '.json'], M.stableStringify(M.withSummary(doc, summarize)), 'as the browser writes it, with its summary');
+  ok(/: CLI New Board: created/.test(gh.commitMessages(DATA)[0]), gh.commitMessages(DATA)[0]);
+  const dir = path.join(TMP, 'created');
+  eq((await sh(['pull', id, dir])).code, 0);
+  eq((await sh(['status', dir, '--json'])).json().warning, '', 'it round-trips');
+  r = await sh(['create', 'cli new board', '--dry-run']);
+  eq(r.code, 2);
+  ok(/already a/.test(r.err), r.err);
+  for (const [extra, why] of [[['--stage', 'Nope'], /isn’t a stage/], [['--checklists', 'nosuch'], /No checklist/]]) {
+    r = await sh(['create', 'CLI Other Board'].concat(extra, ['--dry-run']));
+    eq(r.code, 2);
+    ok(why.test(r.err), r.err);
+  }
 });
 
 test('skill prints the Claude Code skill, and --install writes it once', async () => {
