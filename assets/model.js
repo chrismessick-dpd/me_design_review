@@ -995,6 +995,24 @@
     if (Object.keys(from).length) out.from = from;
     return out;
   }
+  // A plan moved onto another part's copy (Chris, 2026-12-19: a block's part could never be changed once planned).
+  // The picks stay only if every picked pad is on the new part with the pin name it had: one pad that moved or went
+  // away and they all go, since half a plan on the wrong pins is worse than none. Types (an interface per
+  // connection) aren't tied to pads and stay. { pins, kept, cleared, why }: why names the first pad that failed.
+  function specPinsRepart(pins, copy) {
+    var old = pins && pins.part, map = (pins && pins.map) || {}, keys = Object.keys(map), why = null;
+    var name = function (part, num) { var q = (part && part.pins || []).filter(function (p) { return p.num === num; })[0]; return q ? String(q.name || '') : null; };
+    keys.some(function (k) {
+      var was = name(old, k), now = name(copy, k);
+      if (was == null) was = map[k].gpio || null;
+      if (now == null) { why = 'pin ' + k + ' isn’t on ' + copy.mpn; return true; }
+      if (was != null && now.toUpperCase() !== String(was).toUpperCase()) { why = 'pin ' + k + ' is ' + now + ' on ' + copy.mpn + ', not ' + was; return true; }
+      return false;
+    });
+    var out = Object.assign({}, pins || {}, { part: copy });
+    if (why) delete out.map;
+    return { pins: out, kept: why ? 0 : keys.length, cleared: why ? keys.length : 0, why: why };
+  }
   // The MCU block's connections for the planner: each Connects line between it and another block, from either
   // end (a line on the other block points the other way), not power links (a rail either block's Power line
   // names). Ids come from section ids, never titles, so a rename keeps a person's picks: "<from>><to>#<n>".
@@ -3011,7 +3029,7 @@
     liveComments: liveComments, retiredItems: retiredItems, changesSince: changesSince, recordDiff: recordDiff, historyRows: historyRows, historyBlocks: historyBlocks,
     restorePlan: restorePlan, restoreApply: restoreApply,
     isRevNote: isRevNote, stripRevNote: stripRevNote, revNotes: revNotes,
-    specKinds: specKinds, specKindInfo: specKindInfo, specLinkWords: specLinkWords, specLinkWord: specLinkWord, specKindLink: specKindLink, specLinkItems: specLinkItems, specLinkText: specLinkText, specLinkDir: specLinkDir, specUsesItems: specUsesItems, specEnabled: specEnabled, liveSpec: liveSpec, newSection: newSection, specStamp: specStamp, mergeSpec: mergeSpec, specResolvePlan: specResolvePlan, specResolveApply: specResolveApply, specBase: specBase, specStampKey: specStampKey, specHeading: specHeading, specHeadingLine: specHeadingLine, specPlain: specPlain, specRich: specRich, specRichPlain: specRichPlain, specListNumbers: specListNumbers, specRange: specRange, specOfferWords: specOfferWords, specPowerOn: specPowerOn, specPinsOn: specPinsOn, specPins: specPins, specDatasheets: specDatasheets, specDatasheetPaths: specDatasheetPaths, specPinPart: specPinPart, specMcuConns: specMcuConns, specPowerItems: specPowerItems, specPowerText: specPowerText, specPowerOf: specPowerOf, specRails: specRails, specRailDelete: specRailDelete, specPowerConvert: specPowerConvert, SPEC_LIST_MAX: SPEC_LIST_MAX,
+    specKinds: specKinds, specKindInfo: specKindInfo, specLinkWords: specLinkWords, specLinkWord: specLinkWord, specKindLink: specKindLink, specLinkItems: specLinkItems, specLinkText: specLinkText, specLinkDir: specLinkDir, specUsesItems: specUsesItems, specEnabled: specEnabled, liveSpec: liveSpec, newSection: newSection, specStamp: specStamp, mergeSpec: mergeSpec, specResolvePlan: specResolvePlan, specResolveApply: specResolveApply, specBase: specBase, specStampKey: specStampKey, specHeading: specHeading, specHeadingLine: specHeadingLine, specPlain: specPlain, specRich: specRich, specRichPlain: specRichPlain, specListNumbers: specListNumbers, specRange: specRange, specOfferWords: specOfferWords, specPowerOn: specPowerOn, specPinsOn: specPinsOn, specPins: specPins, specDatasheets: specDatasheets, specDatasheetPaths: specDatasheetPaths, specPinPart: specPinPart, specPinsRepart: specPinsRepart, specMcuConns: specMcuConns, specPowerItems: specPowerItems, specPowerText: specPowerText, specPowerOf: specPowerOf, specRails: specRails, specRailDelete: specRailDelete, specPowerConvert: specPowerConvert, SPEC_LIST_MAX: SPEC_LIST_MAX,
     specSpans: specSpans, specCells: specCells, specUseIs: specUseIs, specUseId: specUseId, specRemoveUnit: specRemoveUnit, specBrokenMarks: specBrokenMarks, SPEC_BODY_MAX: SPEC_BODY_MAX, specTooLong: specTooLong, specKindLabel: specKindLabel, specKindPlural: specKindPlural, specSentences: specSentences, specContext: specContext, specBlocks: specBlocks, specAnalysis: specAnalysis, specEdit: specEdit,
     specToEditor: specToEditor, specFromEditor: specFromEditor, specSplit: specSplit, specSave: specSave, specToText: specToText, specSaveAll: specSaveAll, specSetLine: specSetLine, specUsesNames: specUsesNames, specRenameUses: specRenameUses, specRename: specRename, specAddBlock: specAddBlock, specMoveBlock: specMoveBlock, specNest: specNest, specGroup: specGroup, specUngroup: specUngroup, specCommentTags: specCommentTags, specMarkdown: specMarkdown, specSummary: specSummary, specTemplate: specTemplate,
     newer: newer, mergeMaps: mergeMaps, mergeProjects: mergeProjects, mergeLocalCopies: mergeLocalCopies,

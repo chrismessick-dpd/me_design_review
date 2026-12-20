@@ -1676,6 +1676,9 @@ svg.spec-flow.moving .spec-grip { pointer-events: none; }
 .spec-pins-tag.warn { background: var(--warn-hatch), var(--warn-soft); color: var(--text); }
 .spec-pins-tag.ok { background: var(--accent-soft); color: var(--accent-ink); }
 .spec-pins-note { margin: 0 0 8px; }
+.spec-pins-uses { margin: 0 0 6px; font-size: 13px; color: var(--text-2); }
+.spec-pins-uses b { color: var(--text); }
+.spec-pins-change { margin-top: 6px; }
 .spec-pins-list { display: flex; flex-direction: column; gap: 6px; }
 .spec-pins-row { background: var(--bg-sunk); border-radius: 8px; padding: 7px 10px; border-left: 3px solid transparent; }
 .spec-pins-row.issue { border-left: 3px solid var(--issue); }

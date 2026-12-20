@@ -6154,16 +6154,49 @@
   // are pins.map. See ../pincheck/docs/pin-planner.md. EE only (config.spec.pins). ──
   var PIN = window.SignoffPinmap;
   function pinsOn() { return !!(SPEC && SPEC.pins && PIN); }
-  var pinLib = { list: null, loading: false };
-  function pinLibLoad() {
-    if (pinLib.list || pinLib.loading || !window.PK || !window.PK.library) return;
+  var pinLib = { list: null, loading: false, error: '', conflicts: [] };
+  function pinLibLoad(again) {
+    if ((pinLib.list && !again) || pinLib.loading || !window.PK || !window.PK.library) return;
     pinLib.loading = true;
     window.PK.DEMO = !!DEMO;                    // before the library first opens its database: ?demo reads pincheck-demo
     window.PK.tokenSource = getToken;            // the library syncs with pincheck_data on EE's sign-in
     window.PK.toast = function (t) { toast(t); };
     window.PK.library.all().then(function (l) {
-      pinLib.list = (l || []).filter(function (f) { return f && Array.isArray(f.pins) && f.pins.length && !(f.local && f.local.conflictOf); });
-    }, function () { pinLib.list = []; }).then(function () { pinLib.loading = false; if (selected && specBlockSel()) renderInspector(); });
+      var ok = function (f) { return f && Array.isArray(f.pins) && f.pins.length; };
+      pinLib.list = (l || []).filter(function (f) { return ok(f) && !(f.local && f.local.conflictOf); });
+      pinLib.conflicts = (l || []).filter(function (f) { return ok(f) && f.local && f.local.conflictOf; });
+      pinLib.error = '';
+    }, function (e) { pinLib.list = []; pinLib.error = (e && e.message) || 'it couldn’t be opened'; }).then(function () {
+      pinLib.loading = false;
+      // Redraw only when what was read differs, so a read on focus never takes the cursor from a field being typed in.
+      var mark = JSON.stringify([(pinLib.list || []).concat(pinLib.conflicts).map(function (f) { return [f.id, f.local && f.local.sha, f.updated]; }), pinLib.error]);
+      if (mark === pinLib.mark) return;
+      pinLib.mark = mark;
+      if (selected && specBlockSel()) renderInspector();
+    });
+  }
+  // The library is read from this browser once, then again whenever the page comes back into view (Chris,
+  // 2026-12-19: a part Pincheck pulled in another tab stayed missing here until a reload, and with a plan in place
+  // there was no Sync to fetch it).
+  function pinLibStale() { if (pinLib.list && !pinLib.loading && !pinLib.syncing) pinLibReload(); }
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) pinLibStale(); });
+  window.addEventListener('focus', pinLibStale);
+  // Why the Part line's part can't be planned from, in words, or '' when it can (lib an MCU).
+  function pinLibWhy(x, lib, fte) {
+    var part = esc(x.part);
+    if (!x.part) return 'The Part line is empty: name the part to plan from.';
+    if (!window.PK || !window.PK.library) return 'The part library didn’t load on this page, so ' + part + ' can’t be looked up. Reload the page.';
+    if (!fte) {
+      var r = myRole();
+      return r === 'checking' ? 'Checking your access before reading the part library…' : r === 'signedout' ? 'Sign in to use the part library.' : 'Only FTEs can change the plan’s part: the part library is Dovetail’s.';
+    }
+    if (!pinLib.list) return 'Looking for ' + part + ' in the part library…';
+    if (pinLib.error) return 'The part library in this browser couldn’t be read (' + esc(pinLib.error) + ').';
+    if (lib && !pinIsMcu(lib)) return esc(lib.mpn) + ' is in the part library, but not as an MCU: its pins list no alternate functions.' + (pinEditorOn() ? ' Add them with Edit part… (Import from CubeMX… for an STM32).' : '');
+    if (lib) return '';
+    var conflict = pinLib.conflicts.filter(function (f) { return window.PK.library.find([f], x.part); })[0];
+    if (conflict) return part + ' is in the part library only as a conflict copy. Resolve it in <a href="../pincheck/">Pincheck</a>, then come back.';
+    return part + ' isn’t in the part library in this browser.' + (DEMO ? '' : getToken() ? ' Sync the part library to fetch parts added elsewhere, or make it in <a href="../pincheck/">Pincheck</a>.' : ' Sign in and sync the part library, or make it in <a href="../pincheck/">Pincheck</a>.');
   }
   function pinLibFind(mpn) { return mpn && pinLib.list ? window.PK.library.find(pinLib.list, mpn) : null; }
   function pinIsMcu(f) {
@@ -6196,21 +6229,28 @@
       (mcus.length ? '<datalist id="spec-part-list">' + mcus.map(function (f) { return '<option value="' + esc(f.mpn) + '">' + esc((f.manufacturer || '') + (f.package ? ', ' + f.package : '')) + '</option>'; }).join('') + '</datalist>' : '') + '</div>';
     if (!x.part && !copy) return html;
     html += '<div class="field spec-pins"><span class="field-label">Pins</span>';
+    // The library's own actions, with or without a plan: Sync (signed in, not the demo) or Look again.
+    var libActs = !fte || !window.PK || !window.PK.library ? '' : (!DEMO && getToken() ? '<button class="btn btn-sm btn-plain" data-act="spec-part-sync"' + (pinLib.syncing ? ' disabled' : '') + '>' + (pinLib.syncing ? 'Syncing…' : 'Sync the part library') + '</button>' : '<button class="btn btn-sm btn-plain" data-act="spec-part-reload">Look again</button>');
     if (!copy) {
       if (lib && pinIsMcu(lib)) html += '<p class="note" style="margin:0 0 8px">' + esc(lib.mpn) + ' is in the part library. A pin plan checks this block’s connections against its pins and alternate functions, and places them.</p><div class="spec-acts"><button class="btn btn-sm" data-act="spec-pins-start">Start a pin plan</button>' + (pinEditorOn() ? '<button class="btn btn-sm btn-plain" data-act="spec-part-edit">Edit part…</button>' : '') + '</div>';
-      else if (lib) html += '<p class="note" style="margin:0 0 8px">' + esc(lib.mpn) + ' is in the part library, but not as an MCU: its pins list no alternate functions.' + (pinEditorOn() ? ' Add them in the part window (Import from CubeMX… for an STM32).' : '') + '</p>' + (pinEditorOn() ? '<div class="spec-acts"><button class="btn btn-sm" data-act="spec-part-edit">Edit part…</button></div>' : '');
-      else if (fte && pinLib.loading) html += '<p class="note" style="margin:0">Looking in the part library…</p>';
-      else if (fte) html += '<p class="note" style="margin:0 0 8px">' + esc(x.part) + ' isn’t in the part library in this browser.' + (pinEditorOn() ? ' Make it here: the part window is Pincheck’s, and for an STM32 its Import from CubeMX… reads the pins and alternate functions from STM32CubeMX on this computer.' : ' Make it in <a href="../pincheck/' + (DEMO ? '?demo' : '') + '">Pincheck</a>, then come back.') + '</p>' +
-        '<div class="spec-acts">' + (pinEditorOn() ? '<button class="btn btn-sm" data-act="spec-part-new">New part…</button>' : '') + (DEMO ? '' : '<button class="btn btn-sm btn-plain" data-act="spec-part-sync">' + (pinLib.syncing ? 'Syncing…' : 'Sync the part library') + '</button>') + '</div>';
-      else html += '<p class="note" style="margin:0">No pin plan yet.</p>';
+      else if (lib) html += '<p class="note" style="margin:0 0 8px">' + pinLibWhy(x, lib, fte) + '</p>' + (pinEditorOn() ? '<div class="spec-acts"><button class="btn btn-sm" data-act="spec-part-edit">Edit part…</button></div>' : '');
+      else html += '<p class="note" style="margin:0 0 8px">' + pinLibWhy(x, lib, fte) + (fte && pinLib.list && pinEditorOn() ? ' Or make it here: the part window is Pincheck’s, and for an STM32 its Import from CubeMX… reads the pins and alternate functions from STM32CubeMX on this computer.' : '') + '</p>' +
+        (fte && pinLib.list ? '<div class="spec-acts">' + (pinEditorOn() ? '<button class="btn btn-sm" data-act="spec-part-new">New part…</button>' : '') + libActs + '</div>' : '');
       return html + '</div>';
     }
     var res = pinPlan(a, x), c = res.counts;
-    var notes = [];
-    if (x.part && copy.mpn && window.PK && window.PK.library ? window.PK.library.norm(copy.mpn) !== window.PK.library.norm(x.part) : x.part && copy.mpn && copy.mpn.toUpperCase() !== x.part.toUpperCase())
-      notes.push('The plan is for ' + esc(copy.mpn) + '; the Part line says ' + esc(x.part) + '.' + (lib && pinIsMcu(lib) ? ' <button class="btn btn-plain btn-sm spec-pins-act" data-act="spec-pins-start">Plan from ' + esc(lib.mpn) + '</button>' : ''));
+    // Which part the plan uses, always (Chris, 2026-12-19), and how to change it: the Part line names the part,
+    // and a different one there offers to move the plan onto it, or says why it can't.
+    var L = window.PK && window.PK.library, differ = !!x.part && !!copy.mpn && (L ? L.norm(copy.mpn) !== L.norm(x.part) : copy.mpn.toUpperCase() !== x.part.toUpperCase());
+    var canUse = lib && pinIsMcu(lib), notes = [], why = pinLibWhy(x, lib, fte);
+    html += '<p class="spec-pins-uses">Plan uses <b>' + esc(copy.mpn || 'an unnamed part') + '</b>' + (copy.package ? ', ' + esc(copy.package) : '') + ' · ' + plural(copy.pins.length, 'pin') + '</p>';
+    if (differ && canUse && L.norm(lib.mpn) !== L.norm(copy.mpn))
+      notes.push('The Part line says ' + esc(x.part) + '. <br><button class="btn btn-sm spec-pins-change" data-act="spec-pins-start">Change the plan to ' + esc(lib.mpn) + (lib.package ? ', ' + esc(lib.package) : '') + '</button>');
+    else if (differ && !canUse)
+      notes.push('The Part line says ' + esc(x.part) + ', but the plan can’t move to it yet. ' + why);
     else if (lib && lib.local && lib.local.sha && copy.from && copy.from.sha && lib.local.sha !== copy.from.sha)
       notes.push('The part library has a newer ' + esc(copy.mpn) + '. <button class="btn btn-plain btn-sm spec-pins-act" data-act="spec-pins-start">Update the plan’s copy</button>');
+    else if (!lib && fte && pinLib.list) notes.push(why);
     html += '<div class="spec-pins-sum"><span><b>' + c.used + '</b> of ' + c.io + ' I/O pins assigned</span>' +
       (c.problems ? '<span class="spec-pins-tag issue">✕ ' + plural(c.problems, 'problem') + '</span>' : '') +
       (c.warnings ? '<span class="spec-pins-tag warn">▲ ' + c.warnings + ' to check</span>' : '') +
@@ -6265,8 +6305,9 @@
     }).join('') + res.stray.map(function (st) {
       return '<div class="spec-pins-row warn"><div class="spec-pins-top"><span class="spec-pins-mark warn">▲</span><b>' + esc(st.fn) + '</b><span class="spec-pins-blocks">' + esc((res.part.byNum[st.pad] || { names: [st.pad] }).names[0]) + '</span></div><ul class="spec-pins-why"><li class="warn">You picked this function on the pin, but no connection to the MCU asks for it.</li></ul></div>';
     }).join('') + (res.reqs.length || res.stray.length ? '' : '<p class="note" style="margin:0">No connections yet. Connect blocks to this one, naming the interface: IMU (I2C1), Wi-Fi module (UART), Probe (2 ADC).</p>') + '</div>';
-    return html + (window.SignoffPinView ? '<div class="spec-acts" style="margin-top:10px"><button class="btn" data-act="spec-pins-map">Open pin map</button>' + (lib && pinEditorOn() ? '<button class="btn btn-plain" data-act="spec-part-edit">Edit part…</button>' : '') + '</div>' : '') +
-      '<p class="note">From ' + esc([copy.mpn, copy.package].filter(Boolean).join(', ')) + ', the part library’s copy kept with this review.</p></div>';
+    return html + '<div class="spec-acts" style="margin-top:10px">' + (window.SignoffPinView ? '<button class="btn" data-act="spec-pins-map">Open pin map</button>' : '') + (lib && pinEditorOn() ? '<button class="btn btn-plain" data-act="spec-part-edit">Edit part…</button>' : '') + '</div>' +
+      '<div class="spec-acts">' + libActs + '<button class="btn btn-sm btn-plain" data-act="spec-pins-remove">Remove pin plan</button></div>' +
+      '<p class="note">The plan keeps its own copy of ' + esc([copy.mpn, copy.package].filter(Boolean).join(', ')) + ' from the part library, so everyone sees the same pins. To plan from another part, change the Part line.</p></div>';
   }
   // Marks on the diagram's lines (Chris, 2026-11-20): a connection an MCU block's plan covers shows its peripheral and
   // pins after its label ("I2C · I2C1 PB6/PB7"), with ✕ or ▲ when the part can't do it or it needs a look.
@@ -6410,7 +6451,8 @@
       onDelete: function (f) { L.remove(f).then(function () { toast('Deleted ' + f.mpn); pinLibReload(); }, function (e) { toast(e.message); }); }
     });
   }
-  function pinLibReload() { pinLib.list = null; pinLib.loading = false; pinLibLoad(); }
+  // Read again, keeping the list shown until the new one is in (no "Looking…" flash on every focus).
+  function pinLibReload() { pinLib.loading = false; pinLibLoad(true); }
   // Pull parts made elsewhere and push this browser's edits (Pincheck's own sync, on EE's sign-in).
   function pinLibSync() {
     var L = window.PK && window.PK.library;
@@ -6418,7 +6460,7 @@
     pinLib.syncing = true; if (selected && specBlockSel()) renderInspector();
     L.sync().then(function (r) {
       if (r && (r.pulled || r.pushed || r.conflicts)) toast('Part library: ' + [r.pulled ? r.pulled + ' read' : '', r.pushed ? r.pushed + ' saved to pincheck_data' : '', r.conflicts ? r.conflicts + ' in conflict (open Pincheck to resolve)' : ''].filter(Boolean).join(', '));
-    }, function (e) { toast('Part library didn’t sync: ' + e.message); }).then(function () { pinLib.syncing = false; pinLibReload(); });
+    }, function (e) { toast('Part library didn’t sync: ' + e.message); }).then(function () { pinLib.syncing = false; pinLibReload(); if (selected && specBlockSel()) renderInspector(); });
   }
 
   // Start a plan, or refresh its copy: the library's file, stripped to what the planner reads, onto the section.
@@ -6428,9 +6470,22 @@
     var a = M.specAnalysis(p), x = a.sections.filter(function (y) { return y.sec.id === id; })[0], lib = x && pinLibFind(x.part);
     var copy = lib && M.specPinPart(lib);
     if (!copy) { toast('That part isn’t in the part library in this browser'); return; }
-    var had = cur.pins && cur.pins.part;
-    specPutAll(p, [M.specStamp(Object.assign({}, cur, { pins: Object.assign({}, cur.pins || {}, { part: copy }) }), me())]);
-    toast((had ? 'Updated the plan’s copy of ' : 'Planning pins from ') + copy.mpn + '.', { label: 'Undo', run: function () { specHistStep(true); } });
+    var had = cur.pins && cur.pins.part, L = window.PK.library, same = had && L.norm(had.mpn) === L.norm(copy.mpn);
+    // Another part (or a new copy of this one): the picks stay only if every picked pad keeps its pin name.
+    var r = M.specPinsRepart(cur.pins, copy);
+    specPutAll(p, [M.specStamp(Object.assign({}, cur, { pins: r.pins }), me())]);
+    var what = !had ? 'Planning pins from ' + copy.mpn + '.' : (same ? 'Updated the plan’s copy of ' + copy.mpn : 'The plan now uses ' + copy.mpn + (copy.package ? ', ' + copy.package : '')) +
+      (r.cleared ? '; ' + plural(r.cleared, 'pick') + ' cleared (' + r.why + ').' : r.kept ? '; ' + plural(r.kept, 'pick') + ' kept.' : '.');
+    toast(what, { label: 'Undo', run: function () { specHistStep(true); } });
+  }
+  // Remove pin plan: the copy, the picks, and the types go; the Part line stays. Undo puts them back.
+  function specPinsRemove() {
+    var p = current(), id = specBlockSel(), cur = p && (p.spec || {})[id];
+    if (!cur || !cur.pins) return;
+    var next = Object.assign({}, cur);
+    delete next.pins;
+    specPutAll(p, [M.specStamp(next, me())]);
+    toast('Removed the pin plan.', { label: 'Undo', run: function () { specHistStep(true); } });
   }
   // A label the part can't do, rewritten as the planner suggests ("DAC2" as "DAC1 OUT2"), in whichever block's
   // Connects line holds it.
@@ -8692,6 +8747,8 @@
       case 'spec-part-new': specPartOpen(true); break;
       case 'spec-part-edit': specPartOpen(false); break;
       case 'spec-part-sync': pinLibSync(); break;
+      case 'spec-part-reload': pinLibReload(); break;
+      case 'spec-pins-remove': specPinsRemove(); break;
       case 'spec-ctag-open': {
         var op2 = current(), oc = op2 && op2.comments[id];
         if (!oc) break;
