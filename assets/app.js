@@ -744,7 +744,8 @@
   function specEditMark(page) {
     var map = page.querySelector('.spec-side-map'), id = specEditing;
     if (!map || !id || id === 'all' || id === 'new') { specEditSeen = null; return; }
-    var mine = function (el) { return el.dataset.id === id || (el.dataset.anc || '').split(' ').indexOf(id) >= 0; };
+    var holds = function (el) { return (el.dataset.holds || '').split(' ').indexOf(id) >= 0; };   // a folded section with it inside
+    var mine = function (el) { return el.dataset.id === id || (el.dataset.anc || '').split(' ').indexOf(id) >= 0 || holds(el); };
     var ids = {}, parts = '.spec-node[data-id], .spec-group-g[data-id]';
     ids[id] = 1;   // the power tree's blocks carry no ancestors, so gather the section's blocks from every diagram first
     Array.prototype.forEach.call(map.querySelectorAll(parts), function (g) { if (mine(g)) ids[g.dataset.id] = 1; });
@@ -753,7 +754,7 @@
       Array.prototype.forEach.call(svg.querySelectorAll(parts), function (g) {
         var m = !!ids[g.dataset.id]; if (m) hit = true;
         g.classList.add(m ? 'spec-edit-in' : 'spec-edit-out');
-        if (g.dataset.id === id) g.classList.add('spec-edit-me');
+        if (g.dataset.id === id || holds(g)) g.classList.add('spec-edit-me');
       });
       if (!hit) return;
       svg.classList.add('spec-editing');
@@ -3912,7 +3913,7 @@
     var fit = String(live.dataset.fit || '').split(' ').map(Number);
     if (fit.length !== 4 || fit.some(function (n) { return !isFinite(n); })) { var b = live.viewBox.baseVal; fit = [b.x, b.y, b.width, b.height]; }
     var c = live.cloneNode(true);
-    Array.prototype.forEach.call(c.querySelectorAll('.spec-handle, .spec-edge-hit, .spec-lead-hit, .spec-pulse, .spec-grips, .spec-port, title'), function (el) { el.remove(); });
+    Array.prototype.forEach.call(c.querySelectorAll('.spec-handle, .spec-edge-hit, .spec-lead-hit, .spec-pulse, .spec-grips, .spec-port, .spec-fold, title'), function (el) { el.remove(); });
     c.classList.remove('focus', 'moving', 'moving-label');
     Array.prototype.forEach.call(c.querySelectorAll('.sel, .on'), function (el) { el.classList.remove('sel', 'on'); });
     c.setAttribute('viewBox', fit.join(' '));
@@ -3998,14 +3999,15 @@
   // here the snapshot is taken from the drawn diagram and the plan is applied. docs/scribe-ee.md, *draw.io*.
   var DRAWIO = window.SignoffDrawio || null;
   function specDrawioOn() { return SPEC_FLOW && !!DRAWIO && typeof CompressionStream === 'function' && typeof DecompressionStream === 'function'; }
-  // The drawn diagram as a snapshot. It's drawn with its section boxes for this, even when Sections is off.
+  // The drawn diagram as a snapshot. It's drawn with its section boxes for this, even when Sections is off, and with
+  // every section unfolded, or an import would take the blocks inside one for deleted.
   function specDrawioSnap(p) {
     var svg = document.querySelector('svg.spec-flow');
-    if (svg && ui.specBoxes !== false) return specDrawioRead(svg, p);
+    if (svg && ui.specBoxes !== false && !(specFlowLast && specFlowLast.folded)) return specDrawioRead(svg, p);
     var keep = { view: ui.view, specView: ui.specView, boxes: ui.specBoxes };
-    ui.view = 'spec'; if (!svg) ui.specView = 'map'; ui.specBoxes = true;
+    ui.view = 'spec'; if (!svg) ui.specView = 'map'; ui.specBoxes = true; specUnfolded = true;
     try { renderPage(); svg = document.querySelector('svg.spec-flow'); if (!svg) throw new Error('No diagram to read'); return specDrawioRead(svg, p); }
-    finally { ui.view = keep.view; ui.specView = keep.specView; ui.specBoxes = keep.boxes; renderPage(); }
+    finally { ui.view = keep.view; ui.specView = keep.specView; ui.specBoxes = keep.boxes; specUnfolded = false; renderPage(); }
   }
   function specDrawioRead(svg, p) {
     var a = M.specAnalysis(p), byId = {}, n = function (el, k) { return +el.getAttribute(k); };
@@ -4647,9 +4649,10 @@
     var lead = drag ? '<path class="spec-lead" d="M' + x + ' ' + y + ' L' + (an ? an.x + ' ' + an.y : x + ' ' + y) + '"' + (off ? '' : ' style="display:none"') + '/>' +
       '<g class="spec-lead-dot"' + (off ? '' : ' style="display:none"') + '><title>Drag along the line to move where the label points</title>' +
       '<circle class="spec-lead-hit" cx="' + (an ? an.x : x) + '" cy="' + (an ? an.y : y) + '" r="8"/><circle class="spec-lead-pt" cx="' + (an ? an.x : x) + '" cy="' + (an ? an.y : y) + '" r="3"/></g>' : '';
-    return '<g class="spec-edge-label' + (drag ? ' drag' : '') + '"' + (drag ? ' data-from="' + esc(drag.from) + '" data-key="' + esc(drag.key) + '" data-route="' + drag.d + '" data-cx="' + x + '" data-cy="' + y + '"' +
+    var held = !!(drag && drag.fixed);           // a folded section's line: it follows a dragged box, and doesn't drag itself
+    return '<g class="spec-edge-label' + (drag && !held ? ' drag' : '') + '"' + (drag ? ' data-from="' + esc(drag.from) + '" data-key="' + esc(drag.key) + '" data-route="' + drag.d + '" data-cx="' + x + '" data-cy="' + y + '"' +
       (drag.t != null ? ' data-t="' + drag.t + '"' : '') + (drag.line ? ' data-line="' + esc(drag.line) + '"' : '') + (an ? ' data-ax="' + an.x + '" data-ay="' + an.y + '"' : '') : '') + '>' + lead +
-      '<g class="spec-pill' + (tag ? ' pin-' + tag.sev : '') + '" data-text="' + esc(plain) + '">' + (drag || tag ? '<title>' + esc([tag && tag.title, drag ? 'Drag along its line, or off it' : ''].filter(Boolean).join('\n')) + '</title>' : '') +
+      '<g class="spec-pill' + (tag ? ' pin-' + tag.sev : '') + '" data-text="' + esc(plain) + '">' + (drag || tag ? '<title>' + esc([tag && tag.title, held ? drag.fixed : drag ? 'Drag along its line, or off it' : ''].filter(Boolean).join('\n')) + '</title>' : '') +
       '<rect x="' + (x - w / 2) + '" y="' + (y - 10) + '" width="' + w + '" height="20" rx="10"/><text x="' + x + '" y="' + (y + 4) + '" text-anchor="middle">' + esc(cutText(text, Math.floor((w - 12) / 6.6))) + '</text></g></g>';
   }
   // Whether a power connection e ({ a, b, word, label }) is drawn as a line (Chris, 2026-11-22): { on, can, set }.
@@ -4713,6 +4716,60 @@
     var set = typeof v === 'boolean' ? v : null;
     return { can: can, set: set, on: !can || (set != null ? set : T.dparent(A) === T.dparent(T.byId[e.b])) };
   }
+  // ── Folded sections (Chris, 2026-12-21) ──
+  // A section folds to one box that keeps its place and width and names the blocks in it; the lines to those blocks
+  // go to the box, one per pair of boxes (model.specFold). `fold: true` on the section makes it start folded for
+  // everyone; the chevron folds and unfolds it in this browser only, for the session (ui.specFold), so looking
+  // round the diagram never edits the review. Nothing else moves: the space under a folded box stays.
+  var specUnfolded = false;   // the draw.io snapshot draws everything unfolded
+  function specFoldKey(p, id) { return p.id + '|' + id; }
+  function specIsFolded(p, sec) {
+    if (specUnfolded || !sec) return false;
+    var v = (ui.specFold || {})[specFoldKey(p, sec.id)];
+    return typeof v === 'boolean' ? v : sec.fold === true;
+  }
+  function specFoldSet(p, id, on) {
+    var f = ui.specFold = Object.assign({}, ui.specFold || {}), k = specFoldKey(p, id);
+    if (on === (((p.spec || {})[id] || {}).fold === true)) delete f[k]; else f[k] = on;
+    specPick.flow = {};
+  }
+  function specFoldToggle(id) {
+    var p = current(), s = p && (p.spec || {})[id]; if (!s) return;
+    specFoldSet(p, id, !specIsFolded(p, s));
+    renderPage(); renderInspector();
+  }
+  function specFoldAll(on) {
+    var p = current(); if (!p) return;
+    var T = specFlowTree(M.specAnalysis(p));
+    T.items.forEach(function (x) { if (T.isSec(x)) specFoldSet(p, x.sec.id, on); });
+    renderPage(); renderInspector();
+  }
+  function specFoldStart(id, on) {
+    var p = current(), s = p && (p.spec || {})[id]; if (!s) return;
+    var r = Object.assign({}, s); if (on) r.fold = true; else delete r.fold;
+    if (ui.specFold) delete ui.specFold[specFoldKey(p, id)];
+    specPutAll(p, [M.specStamp(r, me())]);
+  }
+  // A folded section's line stands for one or more connections: a click opens the one, or lists them.
+  function specFoldLine(key, ev) {
+    var L = specLine(key, 'flow'), p = current(); if (!L || !L.of || !p) return;
+    if (L.of.length === 1) { specOpenEdge(L.of[0].a, L.of[0].b, L.of[0].word); return; }
+    var at = { left: ev.clientX, right: ev.clientX, top: ev.clientY, bottom: ev.clientY };
+    menu({ getBoundingClientRect: function () { return at; } }, L.of.map(function (l, i) {
+      return [String(i), T_title(p, l.a) + (l.ab && l.ba ? ' ↔ ' : l.ba ? ' ← ' : ' → ') + T_title(p, l.b) + (l.labels.length ? ' (' + l.labels.join(' / ') + ')' : '')];
+    })).then(function (i) { var l = L.of[+i]; if (l) specOpenEdge(l.a, l.b, l.word); });
+  }
+  // The names in a folded box, wrapped to n characters a line, at most `rows` lines.
+  function specFoldNames(names, n, rows) {
+    var out = [], cur = '';
+    names.forEach(function (t) {
+      t = cutText(t, n);
+      if (cur && cur.length + 3 + t.length > n) { out.push(cur); cur = t; } else cur = cur ? cur + ' · ' + t : t;
+    });
+    if (cur) out.push(cur);
+    if (out.length > rows) { out = out.slice(0, rows); out[rows - 1] = cutText(out[rows - 1] + ' · …', n); }
+    return out;
+  }
   function specFlowHtml(p, a) {
     var T = specFlowTree(a), sel = specBlockSel(), show = ui.specBoxes !== false, head = show ? SPEC_HEAD : 0, pad = show ? SPEC_PAD : 0;
     var supWord = (M.specLinkWord('supplies') || '').toLowerCase();
@@ -4721,6 +4778,8 @@
     var frozen = blocks.some(function (x) { return x.sec.pos; });
     var flowTools = '<button class="chip" data-act="spec-add-block" data-kind="">+ Add block</button>' +
       (frozen || T.items.some(function (x) { return x.sec.labels || x.sec.grow || x.sec.ports || x.sec.routes; }) ? '<button class="chip" data-act="spec-auto-layout" title="Forget the arrangement and lay the diagram out again">Auto layout</button>' : '');
+    var foldable = show ? T.items.filter(function (x) { return T.isSec(x); }) : [], unfolded = foldable.some(function (x) { return !specIsFolded(p, x.sec); });
+    if (foldable.length) flowTools += '<button class="chip" data-act="spec-fold-all" data-mode="' + (unfolded ? 'fold' : 'unfold') + '" title="' + (unfolded ? 'Draw every section as one box' : 'Show the blocks in every section') + '">' + (unfolded ? 'Fold all' : 'Unfold all') + '</button>';
     var bar = '<div class="spec-flow-add">' + flowTools +
       '<span class="spec-flow-hint">Draw a box on empty space to pick blocks and sections</span>' +
       '<label class="spec-boxes" title="Show section boxes"><input type="checkbox" data-act="spec-boxes"' + (show ? ' checked' : '') + '> Sections</label></div>';
@@ -4843,8 +4902,9 @@
     }) };
     // Each block grows so every line on a side gets its own grid point, before the sections fit round them.
     specGrow(R, model.lines);
+    var boxes = {};   // the folded sections drawn as one box: { id: { names, lines, holds, gaps, tag } }
     function boxOf(x) {
-      if (!T.isSec(x)) return R[x.sec.id];
+      if (!T.isSec(x) || boxes[x.sec.id]) return R[x.sec.id];
       var bs = T.ch[x.sec.id].map(boxOf).filter(Boolean);
       if (!bs.length) return null;
       var x0 = Math.min.apply(null, bs.map(function (b) { return b.x; })), y0 = Math.min.apply(null, bs.map(function (b) { return b.y; }));
@@ -4853,6 +4913,51 @@
       return (R[x.sec.id] = { x: x0 - bp - g.l, y: y0 - bp - bh - g.t, w: x1 - x0 + 2 * bp + g.l + g.r, h: y1 - y0 + 2 * bp + bh + g.t + g.b });
     }
     (T.ch[''] || []).forEach(boxOf);
+    // Every block's place and every line, folded away or not: what a drag keeps (flowUp).
+    var full = { lines: model.lines, places: {}, anc: {} };
+    blocks.forEach(function (x) { var r = R[x.sec.id]; full.places[x.sec.id] = { x: r.x, y: r.y }; full.anc[x.sec.id] = T.anc(x); });
+    var pinTags = specPinTags(a), folded = {}, FV = null;
+    function worstTag(ls) {
+      var tags = [];
+      ls.forEach(function (l) { if (l.line.L) l.labels.forEach(function (t) { var g = pinTags[l.a + '|' + l.b + '|' + t.toLowerCase()]; if (g) tags.push(g); }); });
+      if (!tags.length) return null;
+      var sev = ['issue', 'warn', 'ok'].filter(function (s) { return tags.some(function (g) { return g.sev === s; }); })[0], top = tags.filter(function (g) { return g.sev === sev; });
+      return { sev: sev, text: top[0].text, title: tags.map(function (g) { return g.title; }).filter(Boolean).join('\n') };
+    }
+    foldable.forEach(function (x) { if (R[x.sec.id] && specIsFolded(p, x.sec)) folded[x.sec.id] = 1; });
+    if (Object.keys(folded).length) {
+      var ancs = {}, byKey = {};
+      T.items.forEach(function (x) { ancs[x.sec.id] = T.anc(x); });
+      model.lines.forEach(function (L) { byKey[L.key] = L; });
+      FV = M.specFold(ancs, folded, rlines.map(function (l) {
+        return { key: l.key, a: l.a, b: l.b, word: l.word, labels: l.L ? l.L.labels : l.sup.label ? [l.sup.label] : [], ab: l.L ? l.L.ab : true, ba: l.L ? l.L.ba : false, line: l };
+      }));
+      T.items.forEach(function (x) {
+        var id = x.sec.id, to = FV.into[id]; if (!to) return;
+        var B = boxes[to] = boxes[to] || { names: [], holds: [], gaps: 0 };
+        B.holds.push(id); B.gaps += x.gaps || 0; if (!T.isSec(x)) B.names.push(x.sec.title || 'Untitled');
+        delete R[id];
+      });
+      blocks = blocks.filter(function (x) { return !FV.into[x.sec.id]; });
+      var drawn = {}, grown = {};
+      blocks.forEach(function (x) { drawn[x.sec.id] = R[x.sec.id]; });
+      Object.keys(boxes).forEach(function (id) {
+        var r = R[id], B = boxes[id];
+        B.lines = specFoldNames(B.names, Math.floor((r.w - 24) / 6.2), Math.max(1, Math.floor((r.h - 38) / 16)));
+        B.tag = worstTag(FV.inside[id] || []);
+        r.h = Math.min(r.h, Math.max(SPEC_BH, Math.ceil((36 + 16 * B.lines.length) / SPEC_GRID) * SPEC_GRID));
+        drawn[id] = r;
+      });
+      // A folded box grows for its lines; the blocks still showing keep their size, and so their kept ports.
+      Object.keys(drawn).forEach(function (id) { grown[id] = Object.assign({}, drawn[id]); });
+      specGrow(grown, FV.lines);
+      Object.keys(boxes).forEach(function (id) { drawn[id].w = grown[id].w; drawn[id].h = grown[id].h; });
+      (T.ch[''] || []).forEach(boxOf);
+      rlines = FV.lines.map(function (l) { return l.of ? { key: l.key, a: l.a, b: l.b, fold: l } : l.line; });
+      model = { doc: model.doc, R: drawn, lines: FV.lines.map(function (l) {
+        return l.of ? { key: l.key, a: l.a, b: l.b, of: l.of, word: '', srcA: '', rkey: '', bus: '', shape: null, pa: null, pb: null } : byKey[l.key];
+      }) };
+    }
     var rects = Object.keys(R).map(function (k) { return R[k]; });
     var minX = Math.min.apply(null, rects.map(function (r) { return r.x; })) - 24, minY = Math.min.apply(null, rects.map(function (r) { return r.y; })) - 30;
     var maxX = Math.max.apply(null, rects.map(function (r) { return r.x + r.w; })) + 24, maxY = Math.max.apply(null, rects.map(function (r) { return r.y + r.h; })) + 40;
@@ -4860,8 +4965,12 @@
     if (maxX - minX < VW) minX -= (VW - (maxX - minX)) / 2;
     // A selected block brings its own lines forward, as in the layered map (CSS .focus, .on).
     // So does a selected line.
-    function on(e) { return specEdgeIs(e.a, e.b, e.word) ? ' on sel' : isBlock[sel] && (e.a === sel || e.b === sel) ? ' on' : ''; }
-    var svg = '<svg class="spec-map spec-flow' + (isBlock[sel] || specEdgeSel() ? ' focus' : '') + '" ' + specVBAttr(minX + ' ' + minY + ' ' + VW + ' ' + VH) + ' role="img" aria-label="Block diagram of the ' + esc(W.thing) + ' from the outline">' +
+    // A selected block inside a folded section stands as that section's box.
+    var selD = FV && FV.into[sel] || sel, lit = isBlock[sel] || !!boxes[selD];
+    function on(e) { return specEdgeIs(e.a, e.b, e.word) ? ' on sel' : lit && (e.a === selD || e.b === selD) ? ' on' : ''; }
+    function foldSel(l) { return l.of.some(function (o) { return specEdgeIs(o.a, o.b, o.word) || specEdgeIs(o.b, o.a, o.word); }); }
+    var edgeLit = !!specEdgeSel() && (!FV || !Object.keys(FV.inside).some(function (id) { return foldSel({ of: FV.inside[id] }); }));
+    var svg = '<svg class="spec-map spec-flow' + (lit || edgeLit ? ' focus' : '') + '" ' + specVBAttr(minX + ' ' + minY + ' ' + VW + ' ' + VH) + ' role="img" aria-label="Block diagram of the ' + esc(W.thing) + ' from the outline">' +
       '<defs><pattern id="spec-dots" width="6" height="6" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="1.1" class="spec-dot"/></pattern>' +
       // A slim notched head of a fixed size (user units), so a thicker selected line doesn't grow it.
       '<marker id="spec-arrow" viewBox="0 0 10 8" refX="10" refY="4" markerWidth="9" markerHeight="7.2" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0.6L10 4L0 7.4L2.6 4z" class="spec-arrow"/></marker></defs>' +
@@ -4870,13 +4979,16 @@
     if (show) {
       T.items.filter(function (x) { return T.isSec(x) && R[x.sec.id]; }).sort(function (x, y) { return T.anc(x).length - T.anc(y).length; }).forEach(function (x) {
         var b = R[x.sec.id];
-        var gw = x.sec.grow || {};
-        svg += '<g class="spec-group-g' + (sel === x.sec.id ? ' sel' : '') + (specPick.flow[x.sec.id] ? ' msel' : '') + (x.gaps ? ' gap' : '') + '" data-act="spec-block" data-id="' + esc(x.sec.id) + '" data-box="' + [b.x, b.y, b.w, b.h].join(' ') + '" data-grow="' + [gw.l || 0, gw.t || 0, gw.r || 0, gw.b || 0].join(' ') + '" data-anc="' + esc(T.anc(x).join(' ')) + '" data-parent="' + esc(T.dparent(x)) + '">' +
-          '<title>' + esc(x.sec.title + (x.gist ? '\n' + x.gist : '') + (x.links.length ? '\n' + plural(x.links.length, 'requirement') + ' tied to the section itself' : '')) + '</title>' +
+        var gw = x.sec.grow || {}, B = boxes[x.sec.id], gaps = x.gaps + (B ? B.gaps : 0);
+        var meta = [x.links.length ? plural(x.links.length, 'req') : '', gaps ? '△ ' + gaps : '', B && B.tag ? B.tag.text : ''].filter(Boolean).join(' · ');
+        svg += '<g class="spec-group-g' + (B ? ' folded' : '') + (selD === x.sec.id ? ' sel' : '') + (specPick.flow[x.sec.id] ? ' msel' : '') + (gaps ? ' gap' : '') + '"' + (B ? ' data-holds="' + esc(B.holds.join(' ')) + '"' : '') + ' data-act="spec-block" data-id="' + esc(x.sec.id) + '" data-box="' + [b.x, b.y, b.w, b.h].join(' ') + '" data-grow="' + [gw.l || 0, gw.t || 0, gw.r || 0, gw.b || 0].join(' ') + '" data-anc="' + esc(T.anc(x).join(' ')) + '" data-parent="' + esc(T.dparent(x)) + '">' +
+          '<title>' + esc(x.sec.title + (x.gist ? '\n' + x.gist : '') + (x.links.length ? '\n' + plural(x.links.length, 'requirement') + ' tied to the section itself' : '') + (B && B.tag ? '\n' + B.tag.title : '')) + '</title>' +
           '<rect class="spec-group" x="' + b.x + '" y="' + b.y + '" width="' + b.w + '" height="' + b.h + '" rx="12"/>' +
-          '<text class="spec-group-label" x="' + (b.x + 12) + '" y="' + (b.y + 16) + '">' + esc(cutText(x.sec.title || 'Untitled', Math.floor((b.w - 24) / 7) - (x.links.length || x.gaps ? 8 : 0))) + '</text>' +
-          (x.links.length || x.gaps ? '<text class="spec-group-meta" x="' + (b.x + b.w - 12) + '" y="' + (b.y + 16) + '" text-anchor="end">' + esc([x.links.length ? plural(x.links.length, 'req') : '', x.gaps ? '△ ' + x.gaps : ''].filter(Boolean).join(' · ')) + '</text>' : '') +
-          specGrips(b) + '</g>';
+          '<text class="spec-group-label" x="' + (b.x + 12) + '" y="' + (b.y + 16) + '">' + esc(cutText(x.sec.title || 'Untitled', Math.floor((b.w - 44) / 7) - (meta ? 8 : 0))) + '</text>' +
+          (meta ? '<text class="spec-group-meta" x="' + (b.x + b.w - 30) + '" y="' + (b.y + 16) + '" text-anchor="end">' + esc(meta) + '</text>' : '') +
+          (B ? B.lines.map(function (t, i) { return '<text class="spec-fold-names" x="' + (b.x + 12) + '" y="' + (b.y + 38 + 16 * i) + '">' + esc(t) + '</text>'; }).join('') : specGrips(b)) +
+          '<g class="spec-fold" data-act="spec-fold" data-id="' + esc(x.sec.id) + '"><title>' + (B ? 'Unfold: show its blocks' : 'Fold to one box') + '</title><rect x="' + (b.x + b.w - 27) + '" y="' + (b.y + 3) + '" width="20" height="18" rx="5"/>' +
+          '<path d="' + (B ? 'M' + (b.x + b.w - 19) + ' ' + (b.y + 8) + 'l4 4-4 4' : 'M' + (b.x + b.w - 21) + ' ' + (b.y + 10) + 'l4 4 4-4') + '"/></g></g>';
       });
     }
     // Where a dragged label was left, from its block's record: { q, anchor } or null.
@@ -4894,7 +5006,7 @@
     // A label goes at the middle of its line, or the nearest place along it that covers no block (ticket 7).
     // A line too short for its label (two blocks side by side) puts it just above or below them.
     // Each block's rect reaches up over its power flags.
-    var blockRects = blocks.map(function (x) { var r = R[x.sec.id]; return { x: r.x, y: r.y - 18, w: r.w, h: r.h + 18 }; }), placed = [];
+    var blockRects = blocks.map(function (x) { var r = R[x.sec.id]; return { x: r.x, y: r.y - 18, w: r.w, h: r.h + 18 }; }).concat(Object.keys(boxes).map(function (id) { return R[id]; })), placed = [];
     function labelAt(rt, text) {
       var w = Math.min(150, 14 + text.length * 6.6), tries = [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74], mid = rt.at(0.5), off = SPEC_BH / 2 + 14;
       var cands = tries.map(function (t) { return rt.at(t); }).concat([{ x: mid.x, y: mid.y + off }, { x: mid.x, y: mid.y - off - 18 }]);
@@ -4908,11 +5020,11 @@
       return { q: q, anchor: onLine ? null : mid, t: onLine ? (i >= 0 ? tries[i] : 0.5) : 0.5 };
     }
     var routed = specRouter() ? specRouteSet(model) : {};
-    specFlowLast = { model: model, routed: routed };
-    var pinTags = specPinTags(a);
+    specFlowLast = { model: model, routed: routed, full: full, folded: !!FV };
     // The frame takes in lines routed past the blocks (round the top block, say).
-    var rx0 = minX, ry0 = minY, rx1 = minX + VW, ry1 = minY + VH;
-    Object.keys(routed).forEach(function (k) { routed[k].pts.forEach(function (q) { rx0 = Math.min(rx0, q.x - 24); ry0 = Math.min(ry0, q.y - 30); rx1 = Math.max(rx1, q.x + 24); ry1 = Math.max(ry1, q.y + 30); }); });
+    // Lines go round a folded section's wide box often, so there's room for their labels then.
+    var side = FV ? 80 : 24, rx0 = minX, ry0 = minY, rx1 = minX + VW, ry1 = minY + VH;
+    Object.keys(routed).forEach(function (k) { routed[k].pts.forEach(function (q) { rx0 = Math.min(rx0, q.x - side); ry0 = Math.min(ry0, q.y - 30); rx1 = Math.max(rx1, q.x + side); ry1 = Math.max(ry1, q.y + 30); }); });
     if (rx0 < minX || ry0 < minY || rx1 > minX + VW || ry1 > minY + VH) {
       var vbOld = specVBAttr(minX + ' ' + minY + ' ' + VW + ' ' + VH), bgOld = 'x="' + minX + '" y="' + minY + '" width="' + VW + '" height="' + VH + '"/>';
       svg = svg.replace(vbOld, specVBAttr(rx0 + ' ' + ry0 + ' ' + (rx1 - rx0) + ' ' + (ry1 - ry0))).replace(bgOld, 'x="' + rx0 + '" y="' + ry0 + '" width="' + (rx1 - rx0) + '" height="' + (ry1 - ry0) + '"/>');
@@ -4922,6 +5034,17 @@
     svg += specBusSvg(trunks);
     rlines.forEach(function (l) {
       var rr = routed[l.key], rt = rr ? specRt(rr) : specRoute(R[l.a], R[l.b]), dl = ' data-line="' + esc(l.key) + '"';
+      if (l.fold) {
+        // To or from a folded section: one line for all the connections between the two boxes. It isn't shaped by hand.
+        var F = l.fold, says = F.of.map(function (o) { return T.byId[o.a].sec.title + (o.ab && o.ba ? ' ↔ ' : o.ba ? ' ← ' : ' → ') + T.byId[o.b].sec.title + (o.labels.length ? ' (' + o.labels.join(' / ') + ')' : ''); }).join('\n');
+        svg += '<path class="spec-edge uses folded' + (foldSel(F) ? ' on sel' : lit && (F.a === selD || F.b === selD) ? ' on' : '') + (F.ab && F.ba ? ' both' : '') + '"' + dl + ' data-a="' + esc(F.a) + '" data-b="' + esc(F.b) + '" d="' + rt.d + '"' +
+          (F.ab ? ' marker-end="url(#spec-arrow)"' : '') + (F.ba ? ' marker-start="url(#spec-arrow)"' : '') + '/>' + specPulse(rt.d, l.key) +
+          '<path class="spec-edge-hit fixed" data-act="spec-fold-line"' + dl + ' data-a="' + esc(F.a) + '" data-b="' + esc(F.b) + '" d="' + rt.d + '"><title>' + esc(says) + '</title></path>';
+        var ft = worstTag(F.of), fl = F.labels.join(' / ');
+        if (fl.length > 20) fl = plural(F.labels.length, 'signal');
+        if (fl) { var fk = labelAt(rt, fl + (ft ? ' ' + ft.text : '')); svg += pill(fk.q.x, fk.q.y, fl, { from: '', key: '', d: rt.cd, anchor: fk.anchor, t: fk.t, line: l.key, fixed: says }, ft); }
+        return;
+      }
       if (l.sup) {
         var e = l.sup;
         svg += '<path class="spec-edge supply' + on(e) + '"' + dl + ' data-a="' + esc(e.a) + '" data-b="' + esc(e.b) + '" d="' + rt.d + '" marker-end="url(#spec-arrow)"/>' + specPulse(rt.d, l.key) + hit(e, rt.d, null, l.key);
@@ -4932,7 +5055,7 @@
         return;
       }
       var L = l.L;
-      var cls = specEdgeIs(L.a, L.b, L.word) || specEdgeIs(L.b, L.a, L.word) ? ' on sel' : isBlock[sel] && (L.a === sel || L.b === sel) ? ' on' : '';
+      var cls = specEdgeIs(L.a, L.b, L.word) || specEdgeIs(L.b, L.a, L.word) ? ' on sel' : lit && (L.a === selD || L.b === selD) ? ' on' : '';
       svg += '<path class="spec-edge uses' + cls + (L.ab && L.ba ? ' both' : '') + '"' + dl + ' data-a="' + esc(L.a) + '" data-b="' + esc(L.b) + '" d="' + rt.d + '"' +
         (L.ab ? ' marker-end="url(#spec-arrow)"' : '') + (L.ba ? ' marker-start="url(#spec-arrow)"' : '') + '/>' + specPulse(rt.d, l.key) + hit(L.src, rt.d, L, l.key);
       // A joined line's label is left off unless it was dragged, or carries a pin warning (never hidden).
@@ -4986,7 +5109,7 @@
     });
     // Each line's ports, over the blocks: drag one round its block's edge.
     rlines.forEach(function (l) {
-      var rr = routed[l.key]; if (!rr) return;
+      var rr = routed[l.key]; if (!rr || l.fold) return;
       [['a', rr.qa, rr.pa], ['b', rr.qb, rr.pb]].forEach(function (o) {
         svg += '<g class="spec-port' + (o[2] && !o[2].auto ? ' pinned' : '') + '" data-line="' + esc(l.key) + '" data-end="' + o[0] + '"><title>Drag round the block to move where the line meets it</title>' +
           '<circle class="spec-port-hit" cx="' + o[1].x + '" cy="' + o[1].y + '" r="8"/><circle class="spec-port-dot" cx="' + o[1].x + '" cy="' + o[1].y + '" r="3.5"/></g>';
@@ -5457,7 +5580,7 @@
     var lineHit = e.target.closest('.spec-edge-hit');
     if (lineHit) {
       var L0 = last && C && specLine(lineHit.dataset.line, view), rr = L0 && last.routed[L0.key];
-      if (!rr) return;
+      if (!rr || L0.of) return;   // a folded section's line only clicks
       var q0 = specRouteSpace(rr, local(e)), run = C.runAt(rr.R0, q0);
       if (!run) return;
       var g = {}, rec0 = C.dragStart(g, run, L0.shape && !!L0.shape.tr === rr.tr ? L0.shape : {}, e.ctrlKey ? null : specSnap, e.shiftKey, q0);
@@ -5595,8 +5718,8 @@
       var rq = d.local(e), rs = flowResize(d, rq.x - d.start.x, rq.y - d.start.y), rb = rs.box, el = d.el;
       var rr = el.querySelector('.spec-group'); rr.setAttribute('x', rb.x); rr.setAttribute('y', rb.y); rr.setAttribute('width', rb.w); rr.setAttribute('height', rb.h);
       var tl = el.querySelector('.spec-group-label'); if (tl) { tl.setAttribute('x', rb.x + 12); tl.setAttribute('y', rb.y + 16); }
-      var tm = el.querySelector('.spec-group-meta'); if (tm) { tm.setAttribute('x', rb.x + rb.w - 12); tm.setAttribute('y', rb.y + 16); }
-      var gg = el.querySelector('.spec-grips'); if (gg) gg.style.display = 'none';
+      var tm = el.querySelector('.spec-group-meta'); if (tm) { tm.setAttribute('x', rb.x + rb.w - 30); tm.setAttribute('y', rb.y + 16); }
+      Array.prototype.forEach.call(el.querySelectorAll('.spec-grips, .spec-fold'), function (gg) { gg.style.display = 'none'; });
       return;
     }
     if (!d.on) {
@@ -5645,7 +5768,16 @@
   }
   // The blocks a block or section drag moves.
   function flowMoving(d) {
-    var moving = {};
+    var moving = {}, full = d.view === 'flow' && specFlowLast && specFlowLast.full;
+    // The block diagram's from its model, so the blocks inside a folded section move too, and its box with them.
+    if (full) {
+      var tops = {}; (d.type === 'many' ? d.ids : [d.id]).forEach(function (id) { tops[id] = 1; });
+      Object.keys(full.places).forEach(function (id) { if (tops[id] || full.anc[id].some(function (s) { return tops[s]; })) moving[id] = 1; });
+      Array.prototype.forEach.call(d.svg.querySelectorAll('.spec-group-g.folded'), function (g) {
+        if (tops[g.dataset.id] || g.dataset.anc.split(' ').some(function (s) { return tops[s]; })) moving[g.dataset.id] = 1;
+      });
+      return moving;
+    }
     (d.type === 'many' ? d.ids : [d.id]).forEach(function (id) {
       if (d.svg.querySelector('.spec-node[data-id="' + CSS.escape(id) + '"]')) moving[id] = 1;
       else Array.prototype.forEach.call(d.svg.querySelectorAll('.spec-node[data-anc~="' + CSS.escape(id) + '"]'), function (g) { moving[g.dataset.id] = 1; });
@@ -5759,9 +5891,10 @@
       if (ng.l || ng.t || ng.r || ng.b) nrec.grow = ng; else delete nrec.grow;
       // Resizing arranges too: blocks without a kept place keep the one they're drawn at.
       var rrecs = [M.specStamp(nrec, me())];
-      Array.prototype.forEach.call(d.svg.querySelectorAll('.spec-node'), function (g) {
-        var r0 = p.spec[g.dataset.id]; if (!r0 || r0.pos || g.dataset.id === d.id) return;
-        rrecs.push(M.specStamp(Object.assign({}, r0, { pos: { x: +g.dataset.x, y: +g.dataset.y } }), me()));
+      var at0 = specFlowLast.full.places;
+      Object.keys(at0).forEach(function (id) {
+        var r0 = p.spec[id]; if (!r0 || r0.pos || id === d.id) return;
+        rrecs.push(M.specStamp(Object.assign({}, r0, { pos: { x: at0[id].x, y: at0[id].y } }), me()));
       });
       specPutAll(p, rrecs);
       return;
@@ -5778,6 +5911,7 @@
       Array.prototype.forEach.call(d.svg.querySelectorAll('.spec-group-g'), function (g) {
         var b = g.dataset.box.split(' ').map(Number);
         if (b[0] >= px0 && b[1] >= py0 && b[0] + b[2] <= px1 && b[1] + b[3] <= py1) vpk[g.dataset.id] = 1;
+        else if (g.classList.contains('folded') && b[0] < px1 && b[0] + b[2] > px0 && b[1] < py1 && b[1] + b[3] > py0) vpk[g.dataset.id] = 1;   // one box, so as a block
       });
       if (!specPickIds(d.view).length) { specPickShow(); return; }
       // The block diagram's pick shows in the Diagram panel, which can make a section around it.
@@ -5793,15 +5927,17 @@
     var stored = {}; M.liveSpec(p).forEach(function (s) { stored[s.id] = specLay(s, d.view).pos; });
     var moving = flowMoving(d);
     var view = Object.assign({}, p, { spec: Object.assign({}, p.spec) }), upd = {};
-    Array.prototype.forEach.call(d.svg.querySelectorAll('.spec-node'), function (g) {
-      var id = g.dataset.id, x = +g.dataset.x + (moving[id] ? dx : 0), y = +g.dataset.y + (moving[id] ? dy : 0), was = stored[id];
+    // The block diagram's places from its model, those inside folded sections too; the power tree's as drawn.
+    var lastV = specLastOf(d.view), places = lastV && lastV.full && lastV.full.places;
+    if (!places) { places = {}; Array.prototype.forEach.call(d.svg.querySelectorAll('.spec-node'), function (g) { places[g.dataset.id] = { x: +g.dataset.x, y: +g.dataset.y }; }); }
+    Object.keys(places).forEach(function (id) {
+      var x = places[id].x + (moving[id] ? dx : 0), y = places[id].y + (moving[id] ? dy : 0), was = stored[id];
       // A place kept off the grid (before 2026-11-19) draws snapped; unmoved, it isn't rewritten (or stamped).
       if (was && specSnap(was.x) === x && specSnap(was.y) === y) return;
       upd[id] = specWithLay(p.spec[id], d.view, { pos: { x: x, y: y } }); view.spec[id] = upd[id];
     });
     // A shaped line between two moved blocks moves with them (its shape is absolute).
-    var lastV = specLastOf(d.view);
-    if (dx || dy) ((lastV && lastV.model.lines) || []).forEach(function (L) {
+    if (dx || dy) ((lastV && (lastV.full || lastV.model).lines) || []).forEach(function (L) {
       if (!L.shape || !moving[L.a] || !moving[L.b]) return;
       var r0 = upd[L.srcA] || p.spec[L.srcA]; if (!r0) return;
       var rts = Object.assign({}, specLay(r0, d.view).routes || {}); rts[L.rkey] = specShiftShape(L.shape, dx, dy);
@@ -6080,6 +6216,8 @@
         '<div class="field"><span class="field-label">In this section</span><div class="chips">' + FT.ch[x.sec.id].map(function (c) {
           return '<button class="chip" style="border:none" data-act="spec-block" data-id="' + esc(c.sec.id) + '">' + esc(c.sec.title + (FT.isSec(c) ? ' (section)' : '')) + '</button>';
         }).join('') + '</div><p class="note">Move blocks in or out in the hierarchy under the diagram. The section is a heading in the text, and its blocks are the headings under it.</p></div>' +
+        '<div class="field"><span class="field-label">In the diagram</span><div class="spec-fold-row"><button class="btn btn-sm" data-act="spec-fold" data-id="' + esc(id) + '"' + (ui.specBoxes === false ? ' disabled title="Turn Sections on first"' : '') + '>' + (specIsFolded(p, x.sec) ? 'Unfold' : 'Fold to one box') + '</button>' +
+        '<label><input type="checkbox" data-act="spec-fold-start" data-id="' + esc(id) + '"' + (x.sec.fold ? ' checked' : '') + '> Starts folded</label></div><p class="note">Fold and Unfold change only what you see. Starts folded is for everyone who opens the review.</p></div>' +
         '<div class="field"><span class="field-label">Requirements on the whole section</span>' + (x.links.length ? x.links.map(function (qid) {
           var q = a.ctx.reqs[qid];
           return '<div class="req-link"><button class="req-link-main" data-act="open-req" data-id="' + esc(qid) + '"><span><span class="req-link-text"><b>' + esc(q.ref) + '</b> ' + esc(q.text || 'No text yet') + '</span></span></button></div>';
@@ -7082,11 +7220,13 @@
         recs.forEach(function (r) { view.spec[r.id] = r; });
         var all = {}; recs.forEach(function (r) { all[r.id] = r; });
         if (into) M.specNest(view, [recs[0].id], into, me()).forEach(function (r) { all[r.id] = r; });
+        // A folded section opens for it.
+        for (var open = into; open; open = FT.dparent(FT.byId[open])) if (specIsFolded(p, p.spec[open])) specFoldSet(p, open, false);
         var svgEl = document.querySelector('svg.spec-flow');
         if (svgEl && M.liveSpec(p).some(function (s2) { return s2.pos; })) {
           var box = into && svgEl.querySelector('.spec-group-g[data-id="' + CSS.escape(into) + '"]'), at;
           if (box) { var bb = box.dataset.box.split(' ').map(Number); at = { x: bb[0] + bb[2] + 6, y: bb[1] + 20 + 12 }; }
-          else { var ys = Array.prototype.map.call(svgEl.querySelectorAll('.spec-node'), function (g) { return +g.dataset.y; }); at = { x: 20, y: (ys.length ? Math.max.apply(null, ys) : 0) + SPEC_BH + 60 }; }
+          else { var pls = specFlowLast && specFlowLast.full.places || {}, ys = Object.keys(pls).map(function (k) { return pls[k].y; }); at = { x: 20, y: (ys.length ? Math.max.apply(null, ys) : 0) + SPEC_BH + 60 }; }
           all[recs[0].id] = Object.assign({}, all[recs[0].id], { pos: { x: Math.round(at.x / 10) * 10, y: Math.round(at.y / 10) * 10 } });
         }
         recs = [all[recs[0].id]].concat(Object.keys(all).filter(function (k) { return k !== recs[0].id; }).map(function (k) { return all[k]; }));
@@ -8727,6 +8867,10 @@
       case 'spec-fit': specZoom = null; renderPage(); break;
       case 'spec-export': specExport(el); break;
       case 'spec-new-section': specNewSectionSheet(); break;
+      case 'spec-fold': if (!specDragJustEnded) specFoldToggle(id); break;
+      case 'spec-fold-all': specFoldAll(el.dataset.mode === 'fold'); break;
+      case 'spec-fold-start': specFoldStart(id, !!el.checked); break;
+      case 'spec-fold-line': if (!specDragJustEnded) specFoldLine(el.dataset.line, e); break;
       case 'spec-tree-all': {
         var tp = current(); if (!tp) break;
         var tT = specFlowTree(M.specAnalysis(tp)), tc = {};
@@ -9147,7 +9291,7 @@
   }
   document.addEventListener('pointerover', function (e) {
     if (specDrag || specMove || flowDrag) return;
-    var n = e.target.closest && e.target.closest('.spec-map .spec-node');
+    var n = e.target.closest && e.target.closest('.spec-map .spec-node, .spec-map .spec-group-g.folded');
     specHoverMap(n && n.dataset.id ? n : null);
   });
   document.addEventListener('pointerup', function (e) { if (specZp && specZp.pts[e.pointerId]) { specZpUp(e); return; } if (specDrag) specDragEnd(); else if (specMove) specMoveUp(); else if (flowDrag) flowUp(e); });

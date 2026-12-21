@@ -244,7 +244,7 @@
         setup: function () { A().open('map'); },
         spot: function () { return ['#sheet .sheet', '.spec-flow-add [data-act="spec-add-block"]']; } },
       { title: 'Sections and the hierarchy',
-        text: 'Sections organize the board, and they are the outline: a section is a heading, and its blocks are the headings under it. The hierarchy under the diagram shows them as a tree, like Signoff PL’s Map. Drag a block onto a section to move it in, onto another block to put it just before, or onto the board to take it out. {+ Section} groups blocks; {+} on a section adds a block inside. In the diagram, dragging only arranges. In the document, drag a heading (its grip shows when you point at it) to move its section, with everything under it.',
+        text: 'Sections organize the board, and they are the outline: a section is a heading, and its blocks are the headings under it. The hierarchy under the diagram shows them as a tree, like Signoff PL’s Map. Drag a block onto a section to move it in, onto another block to put it just before, or onto the board to take it out. {+ Section} groups blocks; {+} on a section adds a block inside. In the diagram, dragging only arranges, and the arrow in a section’s corner folds it to one box. In the document, drag a heading (its grip shows when you point at it) to move its section, with everything under it.',
         do: 'In the hierarchy, drag Status LEDs onto Control, then back onto Outputs. Then drag a block around in the diagram: its section’s box follows it.',
         setup: function () { A().open('map'); var t = $('.spec-tree'); if (t) t.scrollIntoView({ block: 'center' }); },
         spot: function () { return ['.spec-tree']; } },

@@ -1412,6 +1412,19 @@ svg.spec-flow.moving .spec-grip { pointer-events: none; }
 .spec-group-g.drop .spec-group, .spec-group-g.drop:hover .spec-group { stroke: var(--accent); stroke-width: 2.5; stroke-dasharray: 6 4; fill: var(--accent-soft); fill-opacity: 1; }
 .spec-group-label { font-size: 11.5px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; fill: var(--text-2); pointer-events: none; }
 .spec-flow .spec-node { cursor: grab; }
+/* A section folded to one box, and the chevron that folds it (Chris, 2026-12-21). */
+.spec-group-g.folded { cursor: grab; }
+.spec-group-g.folded .spec-group { fill: var(--bg-elev); fill-opacity: 1; stroke: var(--text-3); }
+.spec-group-g.folded.sel .spec-group { stroke: var(--accent); }
+.spec-group-g.folded.msel .spec-group { stroke: var(--accent); fill: var(--accent-soft); }
+.spec-fold-names { font-size: 11.5px; fill: var(--text-2); pointer-events: none; }
+.spec-fold { cursor: pointer; }
+.spec-fold rect { fill: transparent; }
+.spec-fold path { fill: none; stroke: var(--text-3); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.spec-fold:hover rect { fill: var(--hair-2); } .spec-fold:hover path { stroke: var(--text); }
+svg.spec-flow .spec-edge-hit.fixed { cursor: pointer; }
+.spec-fold-row { display: flex; align-items: center; gap: 14px; }
+.spec-fold-row label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
 .spec-flow.moving, .spec-flow.moving * { cursor: grabbing !important; user-select: none; }
 .spec-flow.moving .spec-edge, .spec-flow.moving .spec-edge-label, .spec-flow.moving .spec-flag { opacity: 0.25; }
 .spec-draw { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 5 4; pointer-events: none; }

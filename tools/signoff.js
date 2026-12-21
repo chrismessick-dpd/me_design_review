@@ -12,7 +12,8 @@
      node tools/signoff.js list [--project P] [--all]
      node tools/signoff.js create <name> [--project P] [--scribe] … --dry-run, then --confirm <code>
                                                     a new, blank review (FTEs), as the browser's New review
-     node tools/signoff.js pull <review> [dir]      a checkout: scribe.md, reqs.csv, meta.json, status.md, review.json
+     node tools/signoff.js pull <review> [dir]      a checkout: scribe.md, reqs.csv, meta.json, status.md, review.json,
+                                                    and, in Signoff EE, layout.json (the block diagram's arrangement)
      node tools/signoff.js status [dir]             offline: local edits, Scribe gaps, and requirements
      node tools/signoff.js set <field> <value> [dir]  offline: edit one of the review's details in meta.json
                                                     (name, project, client, number, revision, or stage)
@@ -58,6 +59,11 @@ const REQ_EDITABLE = ['text', 'kind', 'discipline', 'category', 'source', 'metho
 // The review's details that meta.json holds, as [key in meta.json, field in doc.meta]: what the
 // browser's Details sheet edits as text (the number is stored as meta.board).
 const META_FILE = 'meta.json';
+// Where the block diagram's blocks sit (Chris, 2026-12-21): only a tool whose Scribe is the flow diagram has it.
+const LAYOUT_FILE = 'layout.json';
+const LAYOUT_FIELDS = ['pos', 'grow', 'fold', 'ports', 'routes', 'labels', 'shown'];
+const LAYOUT_WORDS = { pos: 'place in the diagram', grow: 'box size', fold: 'folded or not', ports: 'where lines meet it', routes: 'line shapes', labels: 'label places', shown: 'power lines shown' };
+const hasLayout = (eng) => !!(eng.C.spec && eng.C.spec.layout === 'flow');
 const META_FIELDS = [['name', 'name'], ['project', 'project'], ['client', 'client'], ['number', 'board'], ['revision', 'revision'], ['stage', 'stage']];
 const META_MAX = { name: 120, project: 80 };   // the browser's maxlength
 const LIST_CAP = 40;   // lines per list in the terminal; status.md has them all
@@ -329,7 +335,9 @@ function reqsCsvText(eng, doc) {
 // What pull writes, from the stored document. The engine is deterministic, so these are
 // regenerated from review.json whenever we need to know whether a file was edited.
 function pristine(eng, doc) {
-  return { 'scribe.md': eng.M.specToText(doc), 'reqs.csv': reqsCsvText(eng, doc), [META_FILE]: metaText(doc) };
+  const files = { 'scribe.md': eng.M.specToText(doc), 'reqs.csv': reqsCsvText(eng, doc), [META_FILE]: metaText(doc) };
+  if (hasLayout(eng)) files[LAYOUT_FILE] = layoutText(eng, doc);
+  return files;
 }
 const sameText = (a, b) => String(a).replace(/\r\n?/g, '\n').replace(/\s+$/, '') === String(b).replace(/\r\n?/g, '\n').replace(/\s+$/, '');
 const norm = (v) => String(v == null ? '' : v).trim();
@@ -374,6 +382,53 @@ function metaChanges(eng, base, text) {
       if (to === from) return;
     }
     out.push({ key: k, field: f, from, to });
+  });
+  return out;
+}
+
+// layout.json: the block diagram's arrangement, one line per section, by its title (with its id when two share one).
+function layoutKeys(eng, doc) {
+  const secs = eng.M.liveSpec(doc), n = {}, out = [];
+  secs.forEach((s) => { n[s.title] = (n[s.title] || 0) + 1; });
+  secs.forEach((s) => out.push([s.title && n[s.title] === 1 ? s.title : (s.title || 'Untitled') + ' [' + s.id + ']', s]));
+  return out;
+}
+function layoutOf(s) {
+  const o = {};
+  LAYOUT_FIELDS.forEach((f) => { if (s[f] != null) o[f] = s[f]; });
+  return o;
+}
+function layoutText(eng, doc) {
+  const rows = layoutKeys(eng, doc).map(([k, s]) => '  ' + JSON.stringify(k) + ': ' + JSON.stringify(layoutOf(s)));
+  return '{\n' + rows.join(',\n') + (rows.length ? '\n' : '') + '}\n';
+}
+// What layout.json changes: [{ id, title, fields: { field: value or null } }]. `doc` is the document with the
+// text edits in, so a section added in scribe.md can be placed too. An entry left out changes nothing; a field left
+// out of an entry is cleared. An entry for a section renamed or deleted in scribe.md is passed over if it's as pulled.
+function layoutChanges(eng, base, doc, text) {
+  const { M } = eng;
+  let o;
+  try { o = JSON.parse(String(text || '').replace(/^\uFEFF/, '')); } catch (e) { throw new CliError(LAYOUT_FILE + ' isn’t valid JSON: ' + e.message, 2); }
+  const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  if (!isObj(o)) throw new CliError(LAYOUT_FILE + ' must be one JSON object: { "<section title>": { "pos": { "x": …, "y": … } } }.', 2);
+  const was = JSON.parse(layoutText(eng, base)), now = {}, out = [];
+  layoutKeys(eng, doc).forEach(([k, s]) => { now[k] = s; });
+  Object.keys(o).forEach((k) => {
+    const v = o[k], pulled = Object.prototype.hasOwnProperty.call(was, k) && M.stableStringify(was[k]) === M.stableStringify(v);
+    if (pulled) return;
+    if (!isObj(v)) throw new CliError(LAYOUT_FILE + ': “' + k + '” must be an object.', 2);
+    const s = Object.prototype.hasOwnProperty.call(now, k) ? now[k] : null;
+    if (!s) throw new CliError(LAYOUT_FILE + ' has “' + k + '”, but scribe.md has no section with that title.', 2);
+    const bad = Object.keys(v).filter((f) => LAYOUT_FIELDS.indexOf(f) < 0);
+    if (bad.length) throw new CliError(LAYOUT_FILE + ': “' + k + '” has ' + joinAnd(bad.map((f) => '“' + f + '”')) + '. It can hold only ' + joinAnd(LAYOUT_FIELDS) + '.', 2);
+    // The engine's own cleaning is the check: a value it would change isn't one the diagram can keep.
+    const clean = M.liveSpec({ spec: { x: Object.assign({}, doc.spec[s.id], v) } })[0], fields = {};
+    LAYOUT_FIELDS.forEach((f) => {
+      const to = v[f] == null || (f === 'fold' && v[f] === false) ? null : v[f], c = to == null ? null : clean[f] == null ? null : clean[f];
+      if (to != null && M.stableStringify(c) !== M.stableStringify(to)) throw new CliError(LAYOUT_FILE + ': “' + k + '” has a ' + f + ' the diagram can’t keep: ' + JSON.stringify(to) + '.', 2);
+      if (M.stableStringify(s[f] == null ? null : s[f]) !== M.stableStringify(to)) fields[f] = to;
+    });
+    if (Object.keys(fields).length) out.push({ id: s.id, title: s.title || 'Untitled', fields });
   });
   return out;
 }
@@ -491,6 +546,14 @@ function buildLocal(eng, base, files, user) {
   if (specRecords.length) doc.spec = Object.assign({}, doc.spec || {});
   specRecords.forEach((r) => { doc.spec[r.id] = r; });
 
+  // The diagram's arrangement, on the same section records (a section edited in both is stamped once).
+  const layout = !hasLayout(eng) || files[LAYOUT_FILE] == null ? [] : layoutChanges(eng, base, doc, files[LAYOUT_FILE]);
+  layout.forEach((c) => {
+    let r = specRecords.find((x) => x.id === c.id);
+    if (!r) { r = M.specStamp(Object.assign({}, doc.spec[c.id]), user); specRecords.push(r); doc.spec = Object.assign({}, doc.spec, { [c.id]: r }); }
+    Object.keys(c.fields).forEach((f) => { if (c.fields[f] != null) r[f] = c.fields[f]; else if (f === 'pos') r.pos = null; else delete r[f]; });
+  });
+
   // The details: one meta record, stamped, as the browser's Details sheet saves it (updateMeta).
   const meta = files[META_FILE] == null ? [] : metaChanges(eng, base, files[META_FILE]);
   let metaRecord = null;
@@ -500,7 +563,7 @@ function buildLocal(eng, base, files, user) {
     metaRecord = M.stamp(next, user);
     doc.meta = metaRecord;
   }
-  return { doc, records: { reqs: reqRecords, spec: specRecords, meta: metaRecord }, changes: { reqs, spec, meta } };
+  return { doc, records: { reqs: reqRecords, spec: specRecords, meta: metaRecord }, changes: { reqs, spec, meta, layout: layout.map((c) => ({ id: c.id, title: c.title, fields: Object.keys(c.fields) })) } };
 }
 // How many records a build writes.
 const recordCount = (r) => r.reqs.length + r.spec.length + (r.meta ? 1 : 0);
@@ -650,7 +713,7 @@ function statusLines(ctx, st, markdown, cap) {
 
   if (st.warning) L.push((markdown ? '\n**Warning:** ' : '\nWarning: ') + st.warning);
   h('Local edits');
-  if (!st.edited.length) li('None: scribe.md, reqs.csv, and ' + META_FILE + ' are as pulled.');
+  if (!st.edited.length) li('None: the files are as pulled.');
   else {
     li('Edited: ' + st.edited.join(', '));
     if (c.meta.length) li('Details changed: ' + c.meta.map(metaChangeText).join('; '));
@@ -659,7 +722,8 @@ function statusLines(ctx, st, markdown, cap) {
     if (c.spec.added.length) li('Sections added: ' + c.spec.added.join('; '));
     if (c.spec.changed.length) li('Sections changed: ' + c.spec.changed.map((s) => s.title + ' (' + s.what.join(', ') + ')').join('; '));
     if (c.spec.deleted.length) li('Sections deleted: ' + c.spec.deleted.join('; '));
-    if (!c.meta.length && !c.reqs.added.length && !c.reqs.changed.length && !c.spec.added.length && !c.spec.changed.length && !c.spec.deleted.length) li('The edits change nothing in the review.');
+    if (c.layout.length) li('Diagram arranged: ' + layoutLines(c.layout).join('; '));
+    if (!c.meta.length && !c.reqs.added.length && !c.reqs.changed.length && !c.spec.added.length && !c.spec.changed.length && !c.spec.deleted.length && !c.layout.length) li('The edits change nothing in the review.');
   }
   if (c.reqs.notInFile.length) li('Not in reqs.csv, so kept as they are: ' + c.reqs.notInFile.join(', ') + '. (Retire one with Status deprecated.)');
   if (st.missing.length) li('Missing, so treated as unedited: ' + st.missing.join(', '));
@@ -762,16 +826,17 @@ async function cmdPull(ctx, args) {
   fs.writeFileSync(path.join(dir, CHECKOUT_FILE), JSON.stringify(meta, null, 2) + '\n');
   const st = statusData(ctx, readCheckout(ctx, dir));
   writeStatusFile(ctx, dir, st);
-  if (ctx.opts.json) return out(ctx, { dir, review: st.review, files: ['review.json', 'scribe.md', 'reqs.csv', META_FILE, 'status.md', CHECKOUT_FILE] });
+  if (ctx.opts.json) return out(ctx, { dir, review: st.review, files: ['review.json', 'scribe.md', 'reqs.csv', META_FILE].concat(hasLayout(ctx.eng) ? [LAYOUT_FILE] : [], ['status.md', CHECKOUT_FILE]) });
   const sc = st.now.scribe;
   out(ctx, [
     'Pulled ' + st.review.name + ' into ' + dir,
     '  scribe.md   ' + plural(sc.sections, 'section') + ' (' + sc.untraced + ' unlinked sentences, ' + plural(sc.notes, 'review note') + ')',
     '  reqs.csv    ' + plural(st.now.reqs.total, 'requirement'),
-    '  ' + META_FILE + '   the details: ' + joinAnd(META_KEYS) + ' (`set` edits it)',
+    '  ' + META_FILE + '   the details: ' + joinAnd(META_KEYS) + ' (`set` edits it)'
+  ].concat(hasLayout(ctx.eng) ? ['  ' + LAYOUT_FILE + ' where the block diagram’s blocks sit'] : [], [
     '  status.md   what the tabs would show; `status` refreshes it',
     '  review.json the review as stored: the base for status and push. Don’t edit it.'
-  ].join('\n'));
+  ]).join('\n'));
 }
 
 async function cmdStatus(ctx, args) {
@@ -939,7 +1004,7 @@ const MAP_KEYS = ['items', 'sections', 'comments', 'custom', 'reqs', 'revisions'
 
 function pushCode(co, remoteSha, user) {
   const h = require('crypto').createHash('sha256');
-  [co.meta.repo, co.meta.path, co.meta.blob, remoteSha, co.files['scribe.md'], co.files['reqs.csv'], user, co.files[META_FILE]].forEach((v) => h.update(String(v) + '\0'));
+  [co.meta.repo, co.meta.path, co.meta.blob, remoteSha, co.files['scribe.md'], co.files['reqs.csv'], user, co.files[META_FILE]].concat(co.files[LAYOUT_FILE] == null ? [] : [co.files[LAYOUT_FILE]]).forEach((v) => h.update(String(v) + '\0'));
   return h.digest('hex').slice(0, 10);
 }
 
@@ -1012,6 +1077,17 @@ async function planPush(ctx, co) {
       'Copy ' + META_FILE + ', scribe.md, and reqs.csv aside, pull again with --force, and make the change again.', 2);
   }
 
+  // An arranged section is its whole record too: if its text (or place) changed on GitHub since the pull, this
+  // push would set the older text over it, or split it into a conflict copy, for the sake of where a block sits.
+  const movedThere = built.changes.layout.filter((c) => {
+    const was = (co.base.spec || {})[c.id];
+    return was && M.stableStringify((remote.spec || {})[c.id]) !== M.stableStringify(was);
+  }).map((c) => '“' + c.title + '”');
+  if (movedThere.length) {
+    throw new CliError(joinAnd(movedThere) + (movedThere.length === 1 ? ' was' : ' were') + ' edited on GitHub since the pull, and ' + LAYOUT_FILE + ' arranges ' + (movedThere.length === 1 ? 'it' : 'them') + '. Nothing was pushed. ' +
+      'Copy ' + LAYOUT_FILE + ' and scribe.md aside, pull again with --force, and make the change again.', 2);
+  }
+
   // The browser's merge: per record, newer wins; a section edited on both sides keeps a conflict copy.
   // Three ways against review.json, the review as pulled: only a section edited in this checkout can
   // be one side of a conflict (model.mergeSpec, base).
@@ -1079,6 +1155,7 @@ function planLines(ctx, co, p, dir) {
   if (c.spec.added.length) L.push('  Sections added (' + c.spec.added.length + '): ' + c.spec.added.join('; '));
   if (c.spec.changed.length) L.push('  Sections changed (' + c.spec.changed.length + '): ' + c.spec.changed.map((s) => s.title + ' (' + s.what.join(', ') + ')').join('; '));
   if (c.spec.deleted.length) L.push('  Sections deleted (' + c.spec.deleted.length + '): ' + c.spec.deleted.join('; '));
+  if (c.layout.length) L.push('  Diagram arranged (' + c.layout.length + '): ' + layoutLines(c.layout).join('; '));
   if (c.reqs.notInFile.length) L.push('  Kept, though not in reqs.csv: ' + c.reqs.notInFile.join(', '));
   L.push('  Changed on GitHub since the pull: ' + (p.remoteChanged ? 'yes. Those edits are merged in, record by record, newer wins' : 'no'));
   if (p.conflicts.length) L.push('  Conflict copies (a section edited here and on GitHub): ' + p.conflicts.join('; '));
@@ -1092,12 +1169,19 @@ function planLines(ctx, co, p, dir) {
   return L;
 }
 
+// The arrangement's changes by kind: "place in the diagram: MCU, LED".
+function layoutLines(list) {
+  return LAYOUT_FIELDS.map((f) => [f, list.filter((c) => c.fields.indexOf(f) >= 0).map((c) => c.title)]).filter((x) => x[1].length)
+    .map((x) => LAYOUT_WORDS[x[0]] + ': ' + x[1].join(', '));
+}
+
 function commitMessage(ctx, co, p) {
   const c = p.changes, parts = [];
   const n = (list, what, verb) => { if (list.length) parts.push(plural(list.length, what) + ' ' + verb); };
   if (c.meta.length) parts.push(joinAnd(c.meta.map((x) => x.key)) + ' changed');
   n(c.reqs.added, 'requirement', 'added'); n(c.reqs.changed, 'requirement', 'changed');
   n(c.spec.added, 'section', 'added'); n(c.spec.changed, 'section', 'changed'); n(c.spec.deleted, 'section', 'deleted');
+  if (c.layout.length) parts.push('diagram arranged');
   return ctx.eng.C.product + ' (command line): ' + co.base.meta.name + ': ' + joinAnd(parts) + '\n\nPushed by ' + p.user + ' with tools/signoff.js.';
 }
 
@@ -1106,13 +1190,13 @@ async function cmdPush(ctx, args) {
   const co = readCheckout(ctx, dir);
   if (!ctx.opts['dry-run'] && !ctx.opts.confirm) throw new CliError('Run `push --dry-run` first: it shows the change and gives the code that `push --confirm <code>` needs.', 2);
   const p = await planPush(ctx, co);
-  if (!p.records) return out(ctx, ctx.opts.json ? { pushed: false, records: 0 } : 'Nothing to push: scribe.md, reqs.csv, and ' + META_FILE + ' change nothing in the review.');
+  if (!p.records) return out(ctx, ctx.opts.json ? { pushed: false, records: 0 } : 'Nothing to push: the checkout’s files change nothing in the review.');
   if (ctx.opts['dry-run']) {
     if (ctx.opts.json) return out(ctx, { pushed: false, code: p.code, changes: p.changes, remoteChanged: p.remoteChanged, conflicts: p.conflicts, lost: p.lost, summary: p.summary });
     return out(ctx, planLines(ctx, co, p, dir).join('\n'));
   }
   if (String(ctx.opts.confirm) !== p.code) {
-    throw new CliError('That code is for another change: scribe.md, reqs.csv, or the review on GitHub changed since that dry run. Nothing was pushed. Run `push --dry-run` again.', 2);
+    throw new CliError('That code is for another change: a file in the checkout, or the review on GitHub, changed since that dry run. Nothing was pushed. Run `push --dry-run` again.', 2);
   }
   // One commit with force: false. If someone pushed first, try again on top of theirs, but only
   // while this file is still the one the dry run read.
@@ -1216,7 +1300,7 @@ function skillText(ctx) {
   L.push('');
   L.push('1. `signoff list`, then `signoff pull <review>`. Note the checkout folder it prints.');
   L.push('2. Read `status.md`, `scribe.md`, and `reqs.csv` there.');
-  L.push('3. Edit only `scribe.md`, `reqs.csv`, and `meta.json` (or use `signoff set`). Never edit `review.json` or `.signoff.json`.');
+  L.push('3. Edit only `scribe.md`, `reqs.csv`, `meta.json` (or use `signoff set`), and `layout.json`. Never edit `review.json` or `.signoff.json`.');
   L.push('4. Run `signoff status` after each round of edits. It counts what the Scribe tab shows (sections, linked, standard, `@req`, review notes, and unlinked sentences) and lists every gap. Before going on, fix every broken link, mark that doesn\'t parse, and link name with no section. If it prints a line starting `Warning:` (two requirements with one ID cause one), stop and tell the user: that review can\'t be pushed from a checkout.');
   L.push('5. Run `signoff push --dry-run` and show the user its whole output. Its Summary line is the summary stored on GitHub, then the one the push writes. After a tool update the counts can differ in places nobody edited, because they\'re recomputed; that\'s expected, but say so.');
   L.push('6. Only after the user approves that dry run, run the confirm command it printed (`push … --confirm <code>`). An edit after the dry run makes the code stale: dry-run again and show the user again.');
@@ -1283,6 +1367,21 @@ function skillText(ctx) {
   L.push('- Checklists, the profile, and archiving are left to the browser. The review\'s id and slug never change, so a renamed review keeps its links.');
   L.push('- The details are one record. If they were changed in the browser since the pull, push refuses: pull again and make the change again.');
   L.push('');
+  if (tools.some((t) => t.cfg.spec && t.cfg.spec.layout === 'flow')) {
+    L.push('## layout.json: the block diagram (' + tools.filter((t) => t.cfg.spec && t.cfg.spec.layout === 'flow').map((t) => t.cfg.product).join(', ') + ')');
+    L.push('');
+    L.push('One line per section, by its title: where its block sits, and how its box and lines are drawn.');
+    L.push('');
+    L.push('```');
+    L.push('{ "Touch controller": { "pos": { "x": 240, "y": 100 } }, "Sensors": { "fold": true } }');
+    L.push('```');
+    L.push('');
+    L.push('- **pos** is a block\'s top-left corner, in whole tens. Blocks are 160 × 60, wider with many rails, and deeper with many lines. Once one block has a place, give every block one.');
+    L.push('- **fold** `true` makes a section (a heading with headings under it) open as one box; anyone can unfold it. **grow** `{ "l", "t", "r", "b" }` makes its box bigger than its blocks need.');
+    L.push('- **ports**, **routes**, **labels**, and **shown** are what someone shaped by hand. When you move blocks, leave these out of the entry, so the lines route afresh. A field left out is cleared; an entry left out changes nothing.');
+    L.push('- A section renamed in `scribe.md` is named by its new title here. The power tree\'s arrangement stays in the browser.');
+    L.push('');
+  }
   L.push('## Rules');
   L.push('');
   L.push('- **Review data is private.** A checkout holds a client\'s design. Never copy it, or text from it, into a public repo, a commit message, an issue, or anything sent outside this machine, and never create a checkout inside a Signoff tool folder (`pull` refuses).');

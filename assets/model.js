@@ -881,6 +881,8 @@
     // A section's box dragged bigger than its blocks need (Chris, 2026-11-18), only when it was.
     var grow = specGrow(r.grow);
     if (grow) out.grow = grow;
+    // A section that opens folded to one box in the block diagram (Chris, 2026-12-21), only when it does.
+    if (r.fold === true) out.fold = true;
     // Routed lines in the block diagram (Chris, 2026-11-18): ports dragged round this block, and the
     // shapes of lines from it, only when there are any.
     var ports = specPorts(r.ports), routes = specRoutes(r.routes);
@@ -2075,6 +2077,29 @@
     return out;
   }
 
+  // The block diagram with some sections folded to one box (Chris, 2026-12-21). anc: { id: its sections, nearest
+  // first }, for blocks and sections; folded: { section id: 1 }; lines: [{ key, a, b, labels, ab, ba, … }].
+  // Returns { into: { id: the outermost folded section holding it }, inside: { folded id: its hidden lines },
+  // lines }: a line with both ends showing as it was, and the rest one line per pair of drawn boxes,
+  // { key, a, b, labels, ab, ba, of: [the lines it stands for] }.
+  function specFold(anc, folded, lines) {
+    var into = {}, inside = {}, out = [], pairs = {};
+    Object.keys(anc).forEach(function (id) { anc[id].forEach(function (s) { if (folded[s]) into[id] = s; }); });
+    lines.forEach(function (l) {
+      var a = into[l.a] || l.a, b = into[l.b] || l.b;
+      if (a === l.a && b === l.b) { out.push(l); return; }
+      if (a === b) { (inside[a] = inside[a] || []).push(l); return; }
+      var k = [a, b].sort().join('>'), m = pairs[k];
+      if (!m) out.push(m = pairs[k] = { key: a + '>' + b + '|~fold', a: a, b: b, labels: [], ab: false, ba: false, of: [] });
+      var same = m.a === a;
+      if (same ? l.ab : l.ba) m.ab = true;
+      if (same ? l.ba : l.ab) m.ba = true;
+      (l.labels || []).forEach(function (t) { if (t && !m.labels.some(function (u) { return u.toLowerCase() === t.toLowerCase(); })) m.labels.push(t); });
+      m.of.push(l);
+    });
+    return { into: into, inside: inside, lines: out };
+  }
+
   // The whole description as the editor shows it: each section's heading line and body.
   function specToText(project) {
     var ctx = specContext(project);
@@ -3031,7 +3056,7 @@
     isRevNote: isRevNote, stripRevNote: stripRevNote, revNotes: revNotes,
     specKinds: specKinds, specKindInfo: specKindInfo, specLinkWords: specLinkWords, specLinkWord: specLinkWord, specKindLink: specKindLink, specLinkItems: specLinkItems, specLinkText: specLinkText, specLinkDir: specLinkDir, specUsesItems: specUsesItems, specEnabled: specEnabled, liveSpec: liveSpec, newSection: newSection, specStamp: specStamp, mergeSpec: mergeSpec, specResolvePlan: specResolvePlan, specResolveApply: specResolveApply, specBase: specBase, specStampKey: specStampKey, specHeading: specHeading, specHeadingLine: specHeadingLine, specPlain: specPlain, specRich: specRich, specRichPlain: specRichPlain, specListNumbers: specListNumbers, specRange: specRange, specOfferWords: specOfferWords, specPowerOn: specPowerOn, specPinsOn: specPinsOn, specPins: specPins, specDatasheets: specDatasheets, specDatasheetPaths: specDatasheetPaths, specPinPart: specPinPart, specPinsRepart: specPinsRepart, specMcuConns: specMcuConns, specPowerItems: specPowerItems, specPowerText: specPowerText, specPowerOf: specPowerOf, specRails: specRails, specRailDelete: specRailDelete, specPowerConvert: specPowerConvert, SPEC_LIST_MAX: SPEC_LIST_MAX,
     specSpans: specSpans, specCells: specCells, specUseIs: specUseIs, specUseId: specUseId, specRemoveUnit: specRemoveUnit, specBrokenMarks: specBrokenMarks, SPEC_BODY_MAX: SPEC_BODY_MAX, specTooLong: specTooLong, specKindLabel: specKindLabel, specKindPlural: specKindPlural, specSentences: specSentences, specContext: specContext, specBlocks: specBlocks, specAnalysis: specAnalysis, specEdit: specEdit,
-    specToEditor: specToEditor, specFromEditor: specFromEditor, specSplit: specSplit, specSave: specSave, specToText: specToText, specSaveAll: specSaveAll, specSetLine: specSetLine, specUsesNames: specUsesNames, specRenameUses: specRenameUses, specRename: specRename, specAddBlock: specAddBlock, specMoveBlock: specMoveBlock, specNest: specNest, specGroup: specGroup, specUngroup: specUngroup, specCommentTags: specCommentTags, specMarkdown: specMarkdown, specSummary: specSummary, specTemplate: specTemplate,
+    specToEditor: specToEditor, specFromEditor: specFromEditor, specSplit: specSplit, specSave: specSave, specToText: specToText, specFold: specFold, specSaveAll: specSaveAll, specSetLine: specSetLine, specUsesNames: specUsesNames, specRenameUses: specRenameUses, specRename: specRename, specAddBlock: specAddBlock, specMoveBlock: specMoveBlock, specNest: specNest, specGroup: specGroup, specUngroup: specUngroup, specCommentTags: specCommentTags, specMarkdown: specMarkdown, specSummary: specSummary, specTemplate: specTemplate,
     newer: newer, mergeMaps: mergeMaps, mergeProjects: mergeProjects, mergeLocalCopies: mergeLocalCopies,
     stableStringify: stableStringify, importLegacy: importLegacy, isLegacy: isLegacy,
     emptyRoster: emptyRoster, mergeRosters: mergeRosters, liveUsers: liveUsers, isOutside: isOutside, roleOf: roleOf, sharedRepo: sharedRepo,

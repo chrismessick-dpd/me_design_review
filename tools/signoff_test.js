@@ -236,7 +236,7 @@ test('status on a fresh checkout: no local edits, and the gaps the tab shows', a
   ok(st.now.scribe.lists.flagged.some((x) => /LED pulse/.test(x.text)), 'the @req sentence');
   ok(st.now.scribe.lists.undescribed.some((x) => x.ref === 'REQ-003'), 'REQ-003 not described');
   ok(!st.now.scribe.lists.undescribed.some((x) => x.ref === 'REQ-004'), 'a deprecated requirement needs no description');
-  ok(/None: scribe\.md, reqs\.csv, and meta\.json are as pulled/.test(fs.readFileSync(path.join(CO, 'status.md'), 'utf8')), 'status.md');
+  ok(/None: the files are as pulled/.test(fs.readFileSync(path.join(CO, 'status.md'), 'utf8')), 'status.md');
 });
 
 test('status: a new requirement and a new section that links it, by ref', async () => {
@@ -447,7 +447,7 @@ test('push --confirm commits exactly the change, reads it back, and refreshes th
   const st = (await sh(['status', PD, '--json'])).json();
   eq([st.edited, st.warning], [[], '']);
   eq(JSON.parse(fs.readFileSync(path.join(PD, '.signoff.json'), 'utf8')).blob, cli.gitBlobSha(Buffer.from(gh.files(DATA)['projects/' + fixture.id + '.json'])));
-  eq((await sh(['push', PD, '--dry-run'])).out.trim(), 'Nothing to push: scribe.md, reqs.csv, and meta.json change nothing in the review.');
+  eq((await sh(['push', PD, '--dry-run'])).out.trim(), 'Nothing to push: the checkout’s files change nothing in the review.');
 });
 
 test('push: someone else’s push to another file first is retried on top of it', async () => {
@@ -708,6 +708,103 @@ test('a checkout from before meta.json: no file is no edit, and set makes it', a
   st = (await sh(['status', dir, '--json'])).json();
   eq(st.changes.meta.map((c) => c.key), ['client']);
   eq(readMeta(dir).name, remoteDoc(fixture.id).meta.name, 'the other fields as pulled');
+});
+
+// ── The block diagram's arrangement (layout.json; the flow diagram only) ──
+const FLOW = !!(C.spec && C.spec.layout === 'flow');
+const layoutFile = (dir) => path.join(dir, 'layout.json');
+const readLayout = (dir) => JSON.parse(fs.readFileSync(layoutFile(dir), 'utf8'));
+const writeLayout = (dir, o) => fs.writeFileSync(layoutFile(dir), JSON.stringify(o));
+// Names as the checkout has them (a kind stays in the title where the tool has none).
+const T_LED = titleOf('## Status LED * driver'), T_RELAY = titleOf('## Relay driver * driver'), T_LOOP = titleOf('## Control loop * task');
+
+// The last section of the review as it is on GitHub now (earlier tests pushed to it).
+const leafNow = () => M.liveSpec(remoteDoc(fixture.id)).slice(-1)[0].title;
+
+test('layout.json: only a tool with the flow diagram has it, and a missing one changes nothing', async () => {
+  const dir = path.join(TMP, 'layout-pull');
+  eq((await sh(['pull', fixture.id, dir])).code, 0);
+  eq(fs.existsSync(layoutFile(dir)), FLOW);
+  if (!FLOW) return;
+  eq(readLayout(dir)[leafNow()], {}, 'nothing arranged yet');
+  fs.rmSync(layoutFile(dir));
+  const st = (await sh(['status', dir, '--json'])).json();
+  eq([st.edited, st.missing, st.changes.layout], [[], ['layout.json'], []]);
+  ok(/Nothing to push/.test((await sh(['push', dir, '--dry-run'])).out));
+});
+
+test('layout.json: refuses what the diagram can’t keep', async () => {
+  if (!FLOW) return;
+  const dir = path.join(TMP, 'layout-bad');
+  eq((await sh(['pull', fixture.id, dir])).code, 0);
+  const bad = [[{ Nowhere: { pos: { x: 0, y: 0 } } }, /no section with that title/], [{ [leafNow()]: { color: 'red' } }, /can hold only/],
+    [{ [leafNow()]: { pos: { x: 'left', y: 0 } } }, /can’t keep/], [{ [leafNow()]: { pos: { x: 99999, y: 0 } } }, /can’t keep/],
+    [{ [leafNow()]: { fold: 'yes' } }, /can’t keep/], [{ [leafNow()]: 4 }, /must be an object/], [[], /must be one JSON object/]];
+  for (const [o, why] of bad) {
+    writeLayout(dir, o);
+    const r = await sh(['push', dir, '--dry-run']);
+    eq(r.code, 2, JSON.stringify(o));
+    ok(why.test(r.err), r.err);
+  }
+  fs.writeFileSync(layoutFile(dir), '{');
+  ok(/isn’t valid JSON/.test((await sh(['status', dir])).err));
+});
+
+test('layout.json: places blocks, a new and a renamed section among them, clears fields, and keeps the rest', async () => {
+  if (!FLOW) return;
+  const d = clone(fixture), led = M.liveSpec(d).find((s) => s.title === T_LED), loop = M.liveSpec(d).find((s) => s.title === T_LOOP);
+  d.spec[led.id].labels = { 'x|uses': { t: 0.5, x: 0, y: 30 } };
+  d.spec[led.id].ptree = { pos: { x: 10, y: 10 } };
+  const files = cli.pristine(eng, d), lay = JSON.parse(files['layout.json']);
+  eq(lay[T_LED], { labels: d.spec[led.id].labels }, 'what is kept, without the power tree');
+  eq(cli.buildLocal(eng, d, files, 'Ari Chen').records.spec.length, 0, 'an arranged review round-trips');
+  // A new section, a renamed one named by its new title, and the renamed one's old line left as pulled.
+  const text = files['scribe.md'].replace(/^## Relay driver/m, '## Relay switch') + '\n## Buzzer\nIt beeps.\n', relay = T_RELAY.replace('driver', 'switch');
+  lay.Buzzer = { pos: { x: 200, y: 100 } }; lay[relay] = { pos: { x: 0, y: 100 } }; lay[T_LED] = { pos: { x: 400, y: 100 }, fold: true };
+  delete lay[T_LOOP];
+  const b = cli.buildLocal(eng, d, Object.assign({}, files, { 'scribe.md': text, 'layout.json': JSON.stringify(lay) }), 'Ari Chen');
+  const now = {}; M.liveSpec(b.doc).forEach((s) => { now[s.title] = s; });
+  eq([now.Buzzer.pos, now[relay].pos, now[T_LED].pos, now[T_LED].fold], [{ x: 200, y: 100 }, { x: 0, y: 100 }, { x: 400, y: 100 }, true]);
+  eq('labels' in b.doc.spec[led.id], false, 'a field left out is cleared');
+  eq(b.doc.spec[led.id].ptree, d.spec[led.id].ptree, 'the power tree’s arrangement stays');
+  eq([now[T_LED].body, now[T_LED].order], [led.body, led.order], 'the text stays');
+  eq(b.doc.spec[loop.id], d.spec[loop.id], 'an entry left out changes nothing');
+  eq(b.records.spec.filter((r) => r.id === now[relay].id).length, 1, 'a section edited in both files is one record');
+  // Two sections with one title are told apart by id.
+  const two = clone(d); two.spec[loop.id].title = T_LED;
+  const keys = Object.keys(JSON.parse(cli.pristine(eng, two)['layout.json'])).filter((k) => k.indexOf(T_LED) === 0);
+  eq(keys.sort(), [led.id, loop.id].map((x) => T_LED + ' [' + x + ']').sort());
+});
+
+test('layout.json: a push sends just the places, by code, and refuses a section edited on GitHub since the pull', async () => {
+  if (!FLOW) return;
+  const leaf = leafNow(), dir = path.join(TMP, 'layout-push'), file = 'projects/' + fixture.id + '.json';
+  eq((await sh(['pull', fixture.id, dir])).code, 0);
+  const was = gh.files(DATA)[file], before = remoteDoc(fixture.id), id = M.liveSpec(before).find((s) => s.title === leaf).id;
+  writeLayout(dir, { [leaf]: { pos: { x: 100, y: 200 } } });
+  let r = await sh(['push', dir, '--dry-run']);
+  eq(r.code, 0, r.err);
+  ok(r.out.indexOf('Diagram arranged (1): place in the diagram: ' + leaf) >= 0, r.out);
+  const code = codeOf(r);
+  writeLayout(dir, { [leaf]: { pos: { x: 110, y: 200 } } });
+  eq((await sh(['push', dir, '--confirm', code])).code, 2, 'another place is another code');
+  writeLayout(dir, { [leaf]: { pos: { x: 100, y: 200 } } });
+  // Its text edited on GitHub meanwhile.
+  const theirs = clone(before); theirs.spec[id] = M.specStamp(Object.assign({}, theirs.spec[id], { body: 'The LED is green.' }), 'Sam Patel');
+  gh.edit(DATA, file, fileText(theirs));
+  r = await sh(['push', dir, '--dry-run']);
+  eq(r.code, 2);
+  ok(/edited on GitHub/.test(r.err) && /Nothing was pushed/.test(r.err), r.err);
+  gh.edit(DATA, file, was);
+  r = await sh(['push', dir, '--confirm', codeOf(await sh(['push', dir, '--dry-run']))]);
+  eq(r.code, 0, r.err);
+  const after = remoteDoc(fixture.id);
+  eq(after.spec[id].pos, { x: 100, y: 200 });
+  Object.keys(before.spec).forEach((k) => { if (k !== id) eq(after.spec[k], before.spec[k], k); });
+  Object.keys(before.spec[id]).forEach((k) => { if (['pos', 'updatedAt', 'updatedBy', 'hist'].indexOf(k) < 0) eq(after.spec[id][k], before.spec[id][k], k); });
+  ok(/diagram arranged/.test(gh.commitMessages(DATA)[0]), gh.commitMessages(DATA)[0]);
+  eq(readLayout(dir)[leaf], { pos: { x: 100, y: 200 } }, 'the checkout starts from what was pushed');
+  gh.edit(DATA, file, was);
 });
 
 // ── create: a new, blank review ────────────────────────────
