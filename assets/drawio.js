@@ -364,33 +364,54 @@
       if (['l', 't', 'r', 'b'].every(function (k) { return (g[k] || 0) === ng[k]; })) return;
       out.push({ op: 'grow', id: o.id, grow: ng, text: 'Resize the section ' + (s.title || 'Untitled') });
     });
-    // Lines: one per pair of blocks and word, as Scribe draws them.
-    var have = {}, used = {};
-    snap.lines.forEach(function (L) { have[[L.a, L.b].sort().join('|') + '|' + String(L.word).toLowerCase()] = L; });
-    var findLine = function (a, b) {
-      var ks = Object.keys(have).filter(function (k) { return k.indexOf([a, b].sort().join('|') + '|') === 0; });
-      return ks.length ? have[ks[0]] : null;
+    // Lines, matched to the ones drawn now: by the line each came from, else by its two blocks. Two lines can
+    // join the same two blocks (VBUS one way, VIN_IN the other), so each drawn line is matched once, and a line
+    // drawn afresh in draw.io only takes one that nothing else in the file came from.
+    var ends = function (e) {
+      return [e.source, e.target].map(function (k) { var c = cells[k]; return c && shapes.indexOf(c) >= 0 && !isSection(c) ? keyOf(c) : ''; });
+    };
+    var signalOf = function (e) {
+      var kids = all.filter(function (k) { return k.vertex && k.parent === e.id; }).map(function (k) { return plain(k.label, true).trim(); }).filter(Boolean);
+      return [plain(e.label, e.style.html === '1').trim()].concat(kids).filter(Boolean).join(' / ').replace(/\s+/g, ' ');
+    };
+    var pairOf = function (a, b) { return [a, b].sort().join('|'); };
+    var used = [], lineFor = {}, edges = all.filter(function (e) { return e.edge; });
+    [true, false].forEach(function (own) {
+      edges.forEach(function (e) {
+        var q = ends(e); if (lineFor[e.id] || !q[0] || !q[1]) return;
+        var sig = signalOf(e), left = snap.lines.filter(function (L) {
+          return used.indexOf(L) < 0 && pairOf(L.a, L.b) === pairOf(q[0], q[1]) && (!own || L.key === e.data.scribeLine);
+        });
+        var L = left.filter(function (x) { return (x.signal || '') === sig; })[0] || left[0];
+        if (L) { lineFor[e.id] = L; used.push(L); }
+      });
+    });
+    // When another line joins the same two blocks, the signals that tell this one apart (lower case), else null.
+    // now: its signal in the file, which an edit before this one in the list may already have written.
+    var only = function (L, now) {
+      if (!snap.lines.some(function (o) { return o !== L && pairOf(o.a, o.b) === pairOf(L.a, L.b) && String(o.word).toLowerCase() === String(L.word).toLowerCase(); })) return null;
+      return [L.signal, now == null ? L.signal : now].reduce(function (o, t) {
+        t = String(t || '').trim().toLowerCase(); return o.concat([t], t.split(' / '));
+      }, []).filter(function (t, i, l) { return l.indexOf(t) === i; });
     };
     all.forEach(function (e) {
       if (!e.edge) return;
       var sc = cells[e.source], tc = cells[e.target];
-      var a = sc && shapes.indexOf(sc) >= 0 && !isSection(sc) ? keyOf(sc) : '', b = tc && shapes.indexOf(tc) >= 0 && !isSection(tc) ? keyOf(tc) : '';
+      var a = ends(e)[0], b = ends(e)[1];
       if (!a || !b || a === b) { out.push({ op: 'skip', text: 'A line with an end that isn’t on a block was left out' }); return; }
-      var kids = all.filter(function (k) { return k.vertex && k.parent === e.id; }).map(function (k) { return plain(k.label, true).trim(); }).filter(Boolean);
-      var signal = [plain(e.label, e.style.html === '1').trim()].concat(kids).filter(Boolean).join(' / ').replace(/\s+/g, ' ');
+      var signal = signalOf(e);
       var s0 = e.style.startArrow && e.style.startArrow !== 'none', e0 = !('endArrow' in e.style) || e.style.endArrow !== 'none';
       var dir = s0 && e0 ? 'both' : s0 ? 'in' : 'out';
-      var L = a.indexOf('new:') === 0 || b.indexOf('new:') === 0 ? null : findLine(a, b);
-      if (!L || used[L.key]) {
+      var L = lineFor[e.id];
+      if (!L) {
         out.push({ op: 'add-link', from: a, to: b, signal: signal, dir: e0 || s0 ? dir : 'out',
           text: 'Connect ' + (byId[a] ? title(a) : newTitles[a.slice(4)]) + ' to ' + (byId[b] ? title(b) : newTitles[b.slice(4)]) + (signal ? ' (' + signal + ')' : '') });
         return;
       }
-      used[L.key] = 1;
       var flip = L.a !== a, want = flip ? (dir === 'out' ? 'in' : dir === 'in' ? 'out' : dir) : dir;
       var name = title(L.a) + ' to ' + title(L.b);
-      if (signal !== (L.signal || '')) out.push({ op: 'signal', line: L.key, a: L.a, b: L.b, word: L.word, to: signal, text: 'Signal of ' + name + ': ' + (signal || 'none') });
-      if (want !== (L.dir || 'out')) out.push({ op: 'dir', line: L.key, a: L.a, b: L.b, word: L.word, to: want, text: 'Direction of ' + name + ': ' + (want === 'both' ? 'both ways' : want) });
+      if (signal !== (L.signal || '')) out.push({ op: 'signal', of: only(L), line: L.key, a: L.a, b: L.b, word: L.word, to: signal, text: 'Signal of ' + name + ': ' + (signal || 'none') });
+      if (want !== (L.dir || 'out')) out.push({ op: 'dir', of: only(L, signal), line: L.key, a: L.a, b: L.b, word: L.word, to: want, text: 'Direction of ' + name + ': ' + (want === 'both' ? 'both ways' : want) });
       // Ports: where the ends meet their blocks, as fractions of each box. Only a change is written.
       var boxA = flip ? tc.abs : sc.abs, boxB = flip ? sc.abs : tc.abs, A = byId[L.a], B = byId[L.b];
       var qa = endAt(e.style, flip ? 'entry' : 'exit', boxA), qb = endAt(e.style, flip ? 'exit' : 'entry', boxB);
@@ -410,7 +431,7 @@
       }
     });
     snap.lines.forEach(function (L) {
-      if (!used[L.key]) out.push({ op: 'delete-link', ask: true, line: L.key, a: L.a, b: L.b, word: L.word, text: 'Remove the connection ' + title(L.a) + ' to ' + title(L.b) + (L.signal ? ' (' + L.signal + ')' : '') + ': it’s not in the file' });
+      if (used.indexOf(L) < 0) out.push({ op: 'delete-link', of: only(L), ask: true, line: L.key, a: L.a, b: L.b, word: L.word, text: 'Remove the connection ' + title(L.a) + ' to ' + title(L.b) + (L.signal ? ' (' + L.signal + ')' : '') + ': it’s not in the file' });
     });
     snap.sections.concat(snap.blocks).forEach(function (s) {
       if (!seen[s.id]) out.push({ op: 'delete-block', ask: true, id: s.id, text: 'Delete ' + (kind[s.id] === 'section' ? 'the section ' : 'the block ') + (s.title || 'Untitled') + ' and its text: it’s not in the file' });

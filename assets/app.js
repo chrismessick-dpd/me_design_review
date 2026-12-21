@@ -4035,11 +4035,12 @@
         reqs: (x.links || []).map(function (id) { return a.ctx.reqs[id] ? a.ctx.reqs[id].ref : ''; }).filter(Boolean) });
     });
     var lines = {}; ((specFlowLast && specFlowLast.model.lines) || []).forEach(function (L) { lines[L.key] = L; });
+    var nth = {};   // lines that share a key (several rails from one block to another): each takes its own label
     Array.prototype.forEach.call(svg.querySelectorAll('path.spec-edge[data-line]'), function (el) {
-      var key = el.dataset.line, L = lines[key], nums = (el.getAttribute('d').match(/-?\d+(\.\d+)?/g) || []).map(Number), pts = [];
+      var key = el.dataset.line, at = nth[key] = (nth[key] == null ? -1 : nth[key]) + 1, L = lines[key], nums = (el.getAttribute('d').match(/-?\d+(\.\d+)?/g) || []).map(Number), pts = [];
       for (var i = 0; i + 1 < nums.length; i += 2) pts.push({ x: nums[i], y: nums[i + 1] });
       if (pts.length < 2) return;
-      var lab = svg.querySelector('g.spec-edge-label[data-line="' + CSS.escape(key) + '"]'), txt = lab && lab.querySelector('.spec-pill');
+      var lab = svg.querySelectorAll('g.spec-edge-label[data-line="' + CSS.escape(key) + '"]')[at], txt = lab && lab.querySelector('.spec-pill');
       var ms = !!el.getAttribute('marker-start'), me2 = !!el.getAttribute('marker-end');
       snap.lines.push({ key: key, a: el.dataset.a, b: el.dataset.b, word: L ? L.word : key.split('|').pop(), dir: ms && me2 ? 'both' : ms ? 'in' : 'out',
         signal: txt ? (txt.dataset.text != null ? txt.dataset.text : (txt.querySelector('text') || txt).textContent) : '', t: lab ? +lab.dataset.t || 0.5 : 0.5, pa: pts[0], pb: pts[pts.length - 1], corners: specDrawioCorners(pts),
@@ -4160,17 +4161,24 @@
       });
     });
     var wordOf = function (c) { return M.specLinkWord(c.word) || word0; };
+    // The words on `from` that make line c. Two lines can join the same two blocks (VBUS one way, VIN_IN the
+    // other): then only the word carrying this line's signal is c's.
+    var isItem = function (c, to) {
+      return function (it) {
+        return M.specUseIs(it, to) && (!c.of || c.of.indexOf(String(it.label || '').trim().toLowerCase()) >= 0);
+      };
+    };
     of('signal').forEach(function (c) {
       var parts = String(c.to || '').split(' / '), two = parts.length === 2;
       var clean = function (s) { return String(s || '').replace(/[(),]/g, ' ').replace(/\s+/g, ' ').trim(); };
-      var ta = titleOf(c.a), tb = titleOf(c.b), wd = wordOf(c);
-      setItems(c.a, wd, function (items) { return items.map(function (it) { return M.specUseIs(it, tb) ? Object.assign({}, it, { label: clean(two ? parts[0] : c.to) }) : it; }); });
-      setItems(c.b, wd, function (items) { return items.map(function (it) { return M.specUseIs(it, ta) ? Object.assign({}, it, { label: clean(two ? parts[1] : c.to) }) : it; }); });
+      var ta = titleOf(c.a), tb = titleOf(c.b), wd = wordOf(c), isA = isItem(c, ta), isB = isItem(c, tb);
+      setItems(c.a, wd, function (items) { return items.map(function (it) { return isB(it) ? Object.assign({}, it, { label: clean(two ? parts[0] : c.to) }) : it; }); });
+      setItems(c.b, wd, function (items) { return items.map(function (it) { return isA(it) ? Object.assign({}, it, { label: clean(two ? parts[1] : c.to) }) : it; }); });
     });
     of('dir').forEach(function (c) {
-      var ta = titleOf(c.a), tb = titleOf(c.b), wd = wordOf(c), back = c.to === 'both' ? 'both' : c.to === 'in' ? 'out' : 'in';
-      setItems(c.a, wd, function (items) { return items.map(function (it) { return M.specUseIs(it, tb) ? Object.assign({}, it, { dir: c.to === 'out' ? '' : c.to }) : it; }); });
-      setItems(c.b, wd, function (items) { return items.map(function (it) { return M.specUseIs(it, ta) ? Object.assign({}, it, { dir: back === 'out' ? '' : back }) : it; }); });
+      var ta = titleOf(c.a), tb = titleOf(c.b), wd = wordOf(c), isA = isItem(c, ta), isB = isItem(c, tb), back = c.to === 'both' ? 'both' : c.to === 'in' ? 'out' : 'in';
+      setItems(c.a, wd, function (items) { return items.map(function (it) { return isB(it) ? Object.assign({}, it, { dir: c.to === 'out' ? '' : c.to }) : it; }); });
+      setItems(c.b, wd, function (items) { return items.map(function (it) { return isA(it) ? Object.assign({}, it, { dir: back === 'out' ? '' : back }) : it; }); });
     });
     of('parts').forEach(function (c) { setBody(c.id, function (body) { return M.specSetLine(body, 'parts', c.to); }); });
     of('power').forEach(function (c) {
@@ -4210,8 +4218,8 @@
     });
     of('delete-link').forEach(function (c) {
       var ta = titleOf(c.a), tb = titleOf(c.b), wd = wordOf(c);
-      setItems(c.a, wd, function (items) { return items.filter(function (it) { return !M.specUseIs(it, tb); }); });
-      setItems(c.b, wd, function (items) { return items.filter(function (it) { return !M.specUseIs(it, ta); }); });
+      setItems(c.a, wd, function (items) { return items.filter(function (it) { return !isItem(c, tb)(it); }); });
+      setItems(c.b, wd, function (items) { return items.filter(function (it) { return !isItem(c, ta)(it); }); });
     });
     of('delete-block').forEach(function (c) {
       if (!rec(c.id)) return;
@@ -4770,6 +4778,16 @@
     if (out.length > rows) { out = out.slice(0, rows); out[rows - 1] = cutText(out[rows - 1] + ' · …', n); }
     return out;
   }
+  // A folded section's summary, wrapped at words to at most `rows` lines of n characters.
+  function specFoldGist(gist, n, rows) {
+    var out = [], cur = '';
+    String(gist || '').split(/\s+/).filter(Boolean).forEach(function (w) {
+      if (cur && cur.length + 1 + w.length > n) { out.push(cur); cur = w; } else cur = cur ? cur + ' ' + w : w;
+    });
+    if (cur) out.push(cur);
+    if (out.length > rows) { out = out.slice(0, rows); out[rows - 1] += ' …'; }
+    return out.map(function (t) { return cutText(t, n); });
+  }
   function specFlowHtml(p, a) {
     var T = specFlowTree(a), sel = specBlockSel(), show = ui.specBoxes !== false, head = show ? SPEC_HEAD : 0, pad = show ? SPEC_PAD : 0;
     var supWord = (M.specLinkWord('supplies') || '').toLowerCase();
@@ -4943,7 +4961,11 @@
       blocks.forEach(function (x) { drawn[x.sec.id] = R[x.sec.id]; });
       Object.keys(boxes).forEach(function (id) {
         var r = R[id], B = boxes[id];
-        B.lines = specFoldNames(B.names, Math.floor((r.w - 24) / 6.2), Math.max(1, Math.floor((r.h - 38) / 16)));
+        // Its summary first (up to two lines), then the names of its blocks in the room left.
+        var wide = Math.floor((r.w - 24) / 6.2), rowsIn = Math.max(1, Math.floor((r.h - 38) / 16));
+        var sum = specFoldGist((T.byId[id] || {}).gist, wide, Math.min(2, rowsIn));
+        B.lines = sum.map(function (t) { return { t: t, sum: true }; });
+        if (rowsIn > sum.length) B.lines = B.lines.concat(specFoldNames(B.names, wide, rowsIn - sum.length).map(function (t) { return { t: t }; }));
         B.tag = worstTag(FV.inside[id] || []);
         r.h = Math.min(r.h, Math.max(SPEC_BH, Math.ceil((36 + 16 * B.lines.length) / SPEC_GRID) * SPEC_GRID));
         drawn[id] = r;
@@ -4986,7 +5008,7 @@
           '<rect class="spec-group" x="' + b.x + '" y="' + b.y + '" width="' + b.w + '" height="' + b.h + '" rx="12"/>' +
           '<text class="spec-group-label" x="' + (b.x + 12) + '" y="' + (b.y + 16) + '">' + esc(cutText(x.sec.title || 'Untitled', Math.floor((b.w - 44) / 7) - (meta ? 8 : 0))) + '</text>' +
           (meta ? '<text class="spec-group-meta" x="' + (b.x + b.w - 30) + '" y="' + (b.y + 16) + '" text-anchor="end">' + esc(meta) + '</text>' : '') +
-          (B ? B.lines.map(function (t, i) { return '<text class="spec-fold-names" x="' + (b.x + 12) + '" y="' + (b.y + 38 + 16 * i) + '">' + esc(t) + '</text>'; }).join('') : specGrips(b)) +
+          (B ? B.lines.map(function (t, i) { return '<text class="spec-fold-names' + (t.sum ? ' sum' : '') + '" x="' + (b.x + 12) + '" y="' + (b.y + 38 + 16 * i) + '">' + esc(t.t) + '</text>'; }).join('') : specGrips(b)) +
           '<g class="spec-fold" data-act="spec-fold" data-id="' + esc(x.sec.id) + '"><title>' + (B ? 'Unfold: show its blocks' : 'Fold to one box') + '</title><rect x="' + (b.x + b.w - 27) + '" y="' + (b.y + 3) + '" width="20" height="18" rx="5"/>' +
           '<path d="' + (B ? 'M' + (b.x + b.w - 19) + ' ' + (b.y + 8) + 'l4 4-4 4' : 'M' + (b.x + b.w - 21) + ' ' + (b.y + 10) + 'l4 4 4-4') + '"/></g></g>';
       });
